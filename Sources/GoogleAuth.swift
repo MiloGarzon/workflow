@@ -66,7 +66,8 @@ final class GoogleAuth: NSObject, ASWebAuthenticationPresentationContextProvidin
 
     // MARK: Login
 
-    func signIn(clientId: String, scopes: [String], anchor: NSWindow, hint: String? = nil,
+    /// `expectedEmail`: si se indica, una cuenta distinta se rechaza antes de tocar la sesión guardada.
+    func signIn(clientId: String, scopes: [String], anchor: NSWindow, hint: String? = nil, expectedEmail: String? = nil,
                 completion: @escaping (Result<[String: Any], GoogleAuthError>) -> Void) {
         guard session == nil else { completion(.failure(.other("Ya hay un inicio de sesión en curso"))); return }
         let parts = clientId.split(separator: ".")
@@ -113,7 +114,8 @@ final class GoogleAuth: NSObject, ASWebAuthenticationPresentationContextProvidin
                 guard get("state") == state, let code = get("code") else {
                     completion(.failure(.other("Respuesta de Google no válida"))); return
                 }
-                self.exchange(code: code, verifier: verifier, clientId: clientId, redirect: redirect, scopes: scopes, completion: completion)
+                self.exchange(code: code, verifier: verifier, clientId: clientId, redirect: redirect, scopes: scopes,
+                              expectedEmail: expectedEmail?.lowercased(), completion: completion)
             }
         }
         s.presentationContextProvider = self
@@ -126,7 +128,7 @@ final class GoogleAuth: NSObject, ASWebAuthenticationPresentationContextProvidin
         anchor ?? NSApp.keyWindow ?? NSApp.windows.first ?? NSWindow()
     }
 
-    private func exchange(code: String, verifier: String, clientId: String, redirect: String, scopes: [String],
+    private func exchange(code: String, verifier: String, clientId: String, redirect: String, scopes: [String], expectedEmail: String?,
                           completion: @escaping (Result<[String: Any], GoogleAuthError>) -> Void) {
         post(tokenURL, ["code": code, "client_id": clientId, "redirect_uri": redirect,
                         "grant_type": "authorization_code", "code_verifier": verifier]) { [weak self] r in
@@ -152,6 +154,11 @@ final class GoogleAuth: NSObject, ASWebAuthenticationPresentationContextProvidin
                             self.revoke(newRefresh ?? access)
                             completion(.failure(.other("Solo cuentas @" + Self.domain))); return
                         }
+                        // reconectar / pedir permisos: otra cuenta se rechaza sin tocar la sesión actual
+                        if let expected = expectedEmail, !expected.isEmpty, email != expected {
+                            self.revoke(newRefresh ?? access)   // solo el token nuevo
+                            completion(.failure(.other("Inicia sesión con " + expected))); return
+                        }
                         // si cambió de cuenta, borra el refresh token anterior
                         if let old = self.account?["email"] as? String, old != email {
                             self.deleteRefreshToken(for: old)
@@ -167,7 +174,9 @@ final class GoogleAuth: NSObject, ASWebAuthenticationPresentationContextProvidin
                         }
                         self.defaults.set(true, forKey: self.kConsented)
                         self.cached = (access, Date().addingTimeInterval(expires - 60))
-                        self.account = ["email": email, "clientId": clientId, "scopes": scopes, "identity": info]
+                        // permisos realmente concedidos (Google devuelve "scope" separado por espacios)
+                        let granted = (obj["scope"] as? String)?.split(separator: " ").map(String.init) ?? scopes
+                        self.account = ["email": email, "clientId": clientId, "scopes": scopes, "granted": granted, "identity": info]
                         completion(.success(info))
                     }
                 }
@@ -178,17 +187,19 @@ final class GoogleAuth: NSObject, ASWebAuthenticationPresentationContextProvidin
     /// Pide un permiso adicional (login incremental con la misma cuenta).
     func addScope(_ scope: String, anchor: NSWindow, completion: @escaping (Result<Bool, GoogleAuthError>) -> Void) {
         guard let acc = account, let clientId = acc["clientId"] as? String else { completion(.failure(.auth("Sin sesión"))); return }
+        let wanted = scope.split(separator: " ").map(String.init)
+        guard !wanted.isEmpty else { completion(.success(true)); return }
+        // ya concedidos: no abre la hoja de Google
+        if let granted = acc["granted"] as? [String], wanted.allSatisfy(granted.contains) { completion(.success(true)); return }
         var scopes = acc["scopes"] as? [String] ?? []
-        for s in scope.split(separator: " ").map(String.init) where !scopes.contains(s) { scopes.append(s) }
+        for s in wanted where !scopes.contains(s) { scopes.append(s) }
         let email = acc["email"] as? String
-        signIn(clientId: clientId, scopes: scopes, anchor: anchor, hint: email) { r in
+        signIn(clientId: clientId, scopes: scopes, anchor: anchor, hint: email, expectedEmail: email) { [weak self] r in
             switch r {
             case .failure(let e): completion(.failure(e))
-            case .success(let info):
-                if let email, (info["email"] as? String)?.lowercased() != email {
-                    completion(.failure(.other("Inicia sesión con " + email))); return
-                }
-                completion(.success(true))
+            case .success:
+                let granted = self?.account?["granted"] as? [String] ?? []
+                completion(.success(wanted.allSatisfy(granted.contains)))
             }
         }
     }

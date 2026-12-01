@@ -194,13 +194,9 @@
       // Requiere gesto del usuario: vuelve a abrir la hoja de Google con la misma cuenta.
       api.reconnect = async function () {
         const want = identity && identity.email;
-        const info = await nat('authSignIn', { clientId: cfg().MAC_CLIENT_ID, scopes: SCOPES, hint: want || '' });
+        // expectedEmail: Swift rechaza otra cuenta antes de cambiar la sesión guardada
+        const info = await nat('authSignIn', { clientId: cfg().MAC_CLIENT_ID, scopes: SCOPES, hint: want || '', expectedEmail: want || '' });
         const id = checkIdentity(info);
-        if (want && id.email.toLowerCase() !== want.toLowerCase()) {
-          await call('authSignOut').catch(() => { });
-          identity = null; await saveIdentity(null);
-          throw new Error('Inicia sesión con ' + want);
-        }
         identity = id;
         await saveIdentity(id);
         return true;

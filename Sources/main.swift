@@ -564,7 +564,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         case "authSignIn":
             let clientId = body["clientId"] as? String ?? ""
             let scopes = body["scopes"] as? [String] ?? []
-            GoogleAuth.shared.signIn(clientId: clientId, scopes: scopes, anchor: window, hint: body["hint"] as? String) { r in
+            GoogleAuth.shared.signIn(clientId: clientId, scopes: scopes, anchor: window, hint: body["hint"] as? String,
+                                     expectedEmail: body["expectedEmail"] as? String) { r in
                 switch r {
                 case .success(let info): replyHandler(info, nil)
                 case .failure(let e): replyHandler(nil, e.bridgeMessage)
