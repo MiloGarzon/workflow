@@ -1307,6 +1307,8 @@
 
   // boot
   (async () => {
+    // login with Google (web only; the Mac app passes straight through for now)
+    if (window.FFAccount) await window.FFAccount.gate();
     let list = [];
     try { list = await native('libList') || []; } catch (e) { }
     if (!list.length) {

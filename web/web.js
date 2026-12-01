@@ -94,6 +94,9 @@
       case 'loadBaseTemplate': return (await get('kv', 'base')) || null;
       case 'saveBaseTemplate': await put('kv', 'base', data.json); return true;
       case 'resetBaseTemplate': await del('kv', 'base'); return true;
+      case 'kvGet': return (await get('kv', data.key)) ?? null;
+      case 'kvSet': if (data.value == null) await del('kv', data.key); else await put('kv', data.key, data.value); return true;
+      case 'libWipe': await tx('projects', 'readwrite', st => st.clear()); await tx('meta', 'readwrite', st => st.clear()); await tx('kv', 'readwrite', st => st.clear()); return true;
       case 'open': return pickFile();
       case 'exportFile': return shareFile(data.json, data.name);
       case 'exportPDF': return printPDF(data.json);
