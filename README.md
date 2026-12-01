@@ -22,7 +22,8 @@ Si macOS avisa que no puede verificar al desarrollador: clic derecho sobre la ap
 - La paginación es automática; las secciones pueden ser verticales u horizontales.
 - ⌘S guardar ahora, ⌘N nuevo (desde la plantilla base), ⌘O importar archivo, ⌘⇧S exportar archivo, ⌘E exportar PDF.
 - “Guardar como plantilla base” (en Proyecto) hace que los nuevos proyectos partan de tu versión.
-- **Backup en iCloud Drive** (activado por defecto, se controla en Mis proyectos): copia automática en `iCloud Drive/FilmFlow Workflow/Proyectos`, historial diario de 30 días en `Historial/`, proyectos borrados en `Eliminados/`, y “Restaurar…” para traerlos de vuelta (por ejemplo en otro Mac).
+- **Inicio de sesión y backup en Google Drive**: al abrir la app inicias sesión con tu correo `@filmflowtv.com`. Tus proyectos se guardan en tu Google Drive (carpeta `FilmFlow Workflow`) y se sincronizan solos cada minuto, también con la versión web; si hay un conflicto gana el más reciente y la otra versión se conserva como copia. Sin conexión puedes seguir trabajando y todo se sincroniza al volver.
+- **Migración desde iCloud**: la primera vez que inicias sesión en el Mac, si encuentra una copia antigua en `iCloud Drive/FilmFlow Workflow/Proyectos`, te ofrece traer esos proyectos (solo los que faltan o son más nuevos). Las carpetas de iCloud no se modifican.
 - Los proyectos viven en `~/Library/Application Support/FilmFlow Workflow/Proyectos/`.
 
 ## Recompilar
@@ -33,7 +34,7 @@ Si macOS avisa que no puede verificar al desarrollador: clic derecho sobre la ap
 
 ## Versión web (iPhone / iPad)
 Se publica sola en https://milogarzon.github.io/workflow/ cada vez que se sube a GitHub un cambio en `web/` (GitHub Actions, `.github/workflows/pages.yml`).
-- En iPhone/iPad: Safari › Compartir › “Agregar a inicio” para usarla como app.
-- “Abrir desde iCloud” y “Guardar en iCloud” usan la carpeta **iCloud Drive › FilmFlow Workflow › Workflows**.
-- La app del Mac sincroniza esa carpeta sola (cada 20 s y al activarse): toma lo guardado desde iPhone/iPad y publica ahí sus proyectos.
+- Inicia sesión con tu correo `@filmflowtv.com`: tus proyectos son los mismos que en el Mac (se sincronizan por Google Drive).
+- En iPhone/iPad: Safari › Compartir › “Agregar a inicio” para usarla como app. Funciona sin conexión: los cambios se guardan en el dispositivo y se sincronizan al reconectar.
+- Cerrar sesión borra la biblioteca local del dispositivo (lo guardado en Drive no se toca).
 - PDF en iOS: botón PDF › Compartir › Guardar en Archivos.

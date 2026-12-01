@@ -21,234 +21,45 @@ let kvURL = appSupport.appendingPathComponent("kv", isDirectory: true)
 let ioQueue = DispatchQueue(label: "com.filmflowtv.workflow.io", qos: .userInitiated)
 func safeID(_ s: String) -> String { String(s.filter { $0.isLetter || $0.isNumber || $0 == "-" }.prefix(64)) }
 
-// MARK: - iCloud Drive backup
-// Mirrors the project library to iCloud Drive/FilmFlow Workflow, keeps a daily snapshot (30 days)
-// and moves projects deleted in the app to an "Eliminados" folder instead of erasing them.
-final class ICloudBackup {
-    static let shared = ICloudBackup()
-    let fm = FileManager.default
-    let driveRoot = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true)
-    var root: URL { driveRoot.appendingPathComponent("FilmFlow Workflow", isDirectory: true) }
-    let settingsURL = appSupport.appendingPathComponent("ajustes.json")
-    var pending: DispatchWorkItem?
-    var lastBackup: Date?
-    var lastError: String?
-
-    var available: Bool { fm.fileExists(atPath: driveRoot.path) }
-    var enabled: Bool {
-        get {
-            guard let d = try? Data(contentsOf: settingsURL), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return true }
-            return o["icloudBackup"] as? Bool ?? true
-        }
-        set {
-            let d = try? JSONSerialization.data(withJSONObject: ["icloudBackup": newValue])
-            try? d?.write(to: settingsURL)
-        }
+// MARK: - Importación única desde iCloud Drive (solo lectura)
+// Lee la copia antigua en iCloud Drive/FilmFlow Workflow/Proyectos y copia a la biblioteca local
+// solo lo que no existe o es más nuevo. Nunca escribe, mueve ni borra nada en las carpetas de iCloud.
+enum ICloudImport {
+    static let fm = FileManager.default
+    static var dir: URL {
+        fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs/FilmFlow Workflow/Proyectos", isDirectory: true)
     }
-
-    func status() -> [String: Any] {
-        var count = 0
-        if let files = try? fm.contentsOfDirectory(atPath: root.appendingPathComponent("Proyectos").path) { count = files.filter { $0.hasSuffix(".ffworkflow") }.count }
-        if lastBackup == nil, let a = try? fm.attributesOfItem(atPath: root.appendingPathComponent("Proyectos").path), let m = a[.modificationDate] as? Date { lastBackup = m }
-        var o: [String: Any] = ["enabled": enabled, "available": available, "count": count, "path": root.path]
-        if let l = lastBackup { o["last"] = ISO8601DateFormatter().string(from: l) }
-        if let e = lastError { o["error"] = e }
-        return o
+    static func modified(_ o: [String: Any]?) -> String { String(describing: o?["modified"] ?? "") }
+    static func localMeta(_ id: String) -> [String: Any]? {
+        guard let d = try? Data(contentsOf: libraryURL.appendingPathComponent("\(id).meta.json")) else { return nil }
+        return try? JSONSerialization.jsonObject(with: d) as? [String: Any]
     }
-
-    /// Debounced backup after a change
-    func schedule() {
-        guard enabled, available else { return }
-        pending?.cancel()
-        let w = DispatchWorkItem { [weak self] in self?.run() }
-        pending = w
-        ioQueue.asyncAfter(deadline: .now() + 4, execute: w)
-    }
-
-    /// Copies changed files (runs on ioQueue)
-    @discardableResult
-    func run() -> Bool {
-        guard available else { lastError = "iCloud Drive no está disponible"; return false }
-        do {
-            let dst = root.appendingPathComponent("Proyectos", isDirectory: true)
-            try fm.createDirectory(at: dst, withIntermediateDirectories: true)
-            for f in try fm.contentsOfDirectory(at: libraryURL, includingPropertiesForKeys: [.contentModificationDateKey]) {
-                try copyIfChanged(f, to: dst.appendingPathComponent(f.lastPathComponent))
-            }
-            if fm.fileExists(atPath: baseTemplateURL.path) { try copyIfChanged(baseTemplateURL, to: root.appendingPathComponent(baseTemplateURL.lastPathComponent)) }
-            try snapshot()
-            syncWorkflows()
-            lastBackup = Date(); lastError = nil
-            return true
-        } catch {
-            lastError = error.localizedDescription
-            return false
-        }
-    }
-
-    func copyIfChanged(_ src: URL, to dst: URL) throws {
-        if fm.fileExists(atPath: dst.path) {
-            let a = try? fm.attributesOfItem(atPath: src.path), b = try? fm.attributesOfItem(atPath: dst.path)
-            if let sa = a?[.size] as? Int, let sb = b?[.size] as? Int, sa == sb,
-               let ma = a?[.modificationDate] as? Date, let mb = b?[.modificationDate] as? Date, mb >= ma { return }
-            try fm.removeItem(at: dst)
-        }
-        try fm.copyItem(at: src, to: dst)
-    }
-
-    func snapshot() throws {
-        let hist = root.appendingPathComponent("Historial", isDirectory: true)
-        let df = DateFormatter(); df.dateFormat = "yyyy-MM-dd"
-        let today = hist.appendingPathComponent(df.string(from: Date()), isDirectory: true)
-        try fm.createDirectory(at: today, withIntermediateDirectories: true)
-        // today's folder always holds the latest state of the day
-        for f in try fm.contentsOfDirectory(at: libraryURL, includingPropertiesForKeys: nil) where f.pathExtension == "ffworkflow" {
-            try copyIfChanged(f, to: today.appendingPathComponent(f.lastPathComponent))
-        }
-        let days = (try? fm.contentsOfDirectory(atPath: hist.path))?.filter { !$0.hasPrefix(".") }.sorted() ?? []
-        if days.count > 30 { for d in days.prefix(days.count - 30) { try? fm.removeItem(at: hist.appendingPathComponent(d)) } }
-    }
-
-    func archiveDeleted(_ id: String) {
-        guard enabled, available else { return }
-        ioQueue.async {
-            let src = self.root.appendingPathComponent("Proyectos/\(id).ffworkflow")
-            guard self.fm.fileExists(atPath: src.path) else { return }
-            let del = self.root.appendingPathComponent("Eliminados", isDirectory: true)
-            try? self.fm.createDirectory(at: del, withIntermediateDirectories: true)
-            let df = DateFormatter(); df.dateFormat = "yyyyMMdd-HHmm"
-            try? self.fm.moveItem(at: src, to: del.appendingPathComponent("\(id)-\(df.string(from: Date())).ffworkflow"))
-            try? self.fm.removeItem(at: self.root.appendingPathComponent("Proyectos/\(id).meta.json"))
-        }
-    }
-
-    // MARK: Two-way sync with iCloud Drive/FilmFlow Workflow/Workflows (readable names, used from iPhone/iPad)
-    var headerCache: [String: (Date, String, String)] = [:]   // path -> (mtime, id, updatedAt)
-    var onExternalUpdate: (([String]) -> Void)?
-    var workflowsDir: URL { root.appendingPathComponent("Workflows", isDirectory: true) }
-
-    func syncName(_ o: [String: Any]) -> String {
-        let n = "\(o["name"] as? String ?? "Proyecto") \(o["version"] as? String ?? "")".trimmingCharacters(in: .whitespaces)
-        let bad = CharacterSet(charactersIn: "\\/:*?\"<>|")
-        let clean = n.components(separatedBy: bad).joined(separator: "-")
-        return clean.isEmpty ? "Proyecto" : clean
-    }
-
-    func header(_ u: URL) -> (String, String)? {
-        guard let m = (try? fm.attributesOfItem(atPath: u.path))?[.modificationDate] as? Date else { return nil }
-        if let c = headerCache[u.path], c.0 == m { return (c.1, c.2) }
-        guard let d = try? Data(contentsOf: u), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let id = o["id"] as? String else { return nil }
-        let up = o["updatedAt"] as? String ?? ""   // files without a stamp never override the library
-        headerCache[u.path] = (m, id, up)
-        return (id, up)
-    }
-
-    func metaFor(json: Data) -> Data? {
-        guard let o = try? JSONSerialization.jsonObject(with: json) as? [String: Any] else { return nil }
-        let secs = o["sections"] as? [[String: Any]] ?? []
-        let meta: [String: Any] = ["id": o["id"] ?? "", "name": o["name"] ?? "Sin nombre", "code": o["code"] ?? "", "client": o["client"] ?? "",
-                                   "version": o["version"] ?? "", "docTitle": o["docTitle"] ?? "", "date": o["date"] ?? "", "theme": o["theme"] ?? "dark", "accent": o["accent"] ?? "#37A14F",
-                                   "sections": secs.count, "active": secs.filter { ($0["hidden"] as? Bool) != true }.count,
-                                   "modified": o["updatedAt"] ?? ISO8601DateFormatter().string(from: Date())]
-        return try? JSONSerialization.data(withJSONObject: meta)
-    }
-
-    func moveToDeleted(_ u: URL) {
-        let del = root.appendingPathComponent("Eliminados", isDirectory: true)
-        try? fm.createDirectory(at: del, withIntermediateDirectories: true)
-        let df = DateFormatter(); df.dateFormat = "yyyyMMdd-HHmmss"
-        try? fm.moveItem(at: u, to: del.appendingPathComponent("\(u.deletingPathExtension().lastPathComponent) \(df.string(from: Date())).ffworkflow"))
-    }
-
-    /// Runs on ioQueue. Pulls newer copies saved from iPhone/iPad and pushes the library's newer projects.
-    func syncWorkflows() {
-        guard enabled, available else { return }
-        try? fm.createDirectory(at: workflowsDir, withIntermediateDirectories: true)
-        let entries = (try? fm.contentsOfDirectory(at: workflowsDir, includingPropertiesForKeys: nil, options: [])) ?? []
-        // ask iCloud to download evicted placeholders (".Name.ffworkflow.icloud")
-        for e in entries where e.lastPathComponent.hasPrefix(".") && e.lastPathComponent.hasSuffix(".ffworkflow.icloud") {
-            var name = e.lastPathComponent; name.removeFirst(); name.removeLast(".icloud".count)
-            try? fm.startDownloadingUbiquitousItem(at: workflowsDir.appendingPathComponent(name))
-        }
-        var files: [String: (URL, String)] = [:]
-        for u in entries where u.pathExtension == "ffworkflow" && !u.lastPathComponent.hasPrefix(".") {
-            guard let (id, up) = header(u) else { continue }
-            if let prev = files[id] {
-                // "Keep both" duplicates from the Files app: keep the newest
-                if up > prev.1 { moveToDeleted(prev.0); files[id] = (u, up) } else { moveToDeleted(u) }
-            } else { files[id] = (u, up) }
-        }
-        var lib: [String: [String: Any]] = [:]
-        for f in (try? fm.contentsOfDirectory(at: libraryURL, includingPropertiesForKeys: nil)) ?? [] where f.lastPathComponent.hasSuffix(".meta.json") {
-            if let d = try? Data(contentsOf: f), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let id = o["id"] as? String { lib[id] = o }
-        }
-        var pulled: [String] = []
-        for (id, f) in files {
-            let localUp = lib[id]?["modified"] as? String ?? ""
-            if lib[id] == nil || f.1 > localUp {
-                guard let d = try? Data(contentsOf: f.0), let meta = metaFor(json: d) else { continue }
-                let sid = safeID(id)
-                try? d.write(to: libraryURL.appendingPathComponent("\(sid).ffworkflow"), options: .atomic)
-                try? meta.write(to: libraryURL.appendingPathComponent("\(sid).meta.json"), options: .atomic)
-                if let o = try? JSONSerialization.jsonObject(with: meta) as? [String: Any] { lib[id] = o }
-                pulled.append(id)
-            }
-        }
-        var usedNames = Set(files.values.map { $0.0.lastPathComponent })
-        for (id, m) in lib {
-            let up = m["modified"] as? String ?? ""
-            let f = files[id]
-            if let f, f.1 >= up { continue }
-            let src = libraryURL.appendingPathComponent("\(safeID(id)).ffworkflow")
-            guard fm.fileExists(atPath: src.path) else { continue }
-            var name = syncName(m) + ".ffworkflow"
-            if let f { usedNames.remove(f.0.lastPathComponent) }
-            if usedNames.contains(name) { name = syncName(m) + " (\(id.prefix(4))).ffworkflow" }
-            let dst = workflowsDir.appendingPathComponent(name)
-            if let f, f.0 != dst { try? fm.removeItem(at: f.0) }
-            try? fm.removeItem(at: dst)
-            // stamp the copy with the library's edit time so both sides agree on which one is newer
-            if var o = (try? Data(contentsOf: src)).flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) {
-                if (o["updatedAt"] as? String ?? "").isEmpty { o["updatedAt"] = up }
-                if let d = try? JSONSerialization.data(withJSONObject: o) { try? d.write(to: dst, options: .atomic) }
-            } else { try? fm.copyItem(at: src, to: dst) }
-            usedNames.insert(name)
-        }
-        if !pulled.isEmpty { DispatchQueue.main.async { self.onExternalUpdate?(pulled) } }
-    }
-
-    func removeFromWorkflows(_ id: String) {
-        guard enabled, available else { return }
-        ioQueue.async {
-            for u in (try? self.fm.contentsOfDirectory(at: self.workflowsDir, includingPropertiesForKeys: nil)) ?? [] where u.pathExtension == "ffworkflow" {
-                if let (fid, _) = self.header(u), fid == id { self.moveToDeleted(u) }
-            }
-        }
-    }
-
-    /// Projects available in the iCloud copy (meta + whether they exist locally)
-    func restoreList() -> [[String: Any]] {
-        let dir = root.appendingPathComponent("Proyectos")
+    /// Proyectos de iCloud que faltan en local o son más nuevos
+    static func list() -> [[String: Any]] {
         let files = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
         var out: [[String: Any]] = []
         for f in files where f.lastPathComponent.hasSuffix(".meta.json") {
-            guard let d = try? Data(contentsOf: f), var o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let id = o["id"] as? String else { continue }
-            o["local"] = fm.fileExists(atPath: libraryURL.appendingPathComponent("\(safeID(id)).ffworkflow").path)
+            guard let d = try? Data(contentsOf: f), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let raw = o["id"] as? String else { continue }
+            let id = safeID(raw)
+            guard !id.isEmpty, fm.fileExists(atPath: dir.appendingPathComponent("\(id).ffworkflow").path) else { continue }
+            if let lm = localMeta(id), modified(lm) >= modified(o) { continue }
             out.append(o)
         }
         return out
     }
-
-    func restore(_ ids: [String]) -> Int {
+    static func importIds(_ ids: [String]) -> Int {
         var n = 0
         for raw in ids {
             let id = safeID(raw)
-            for ext in ["ffworkflow", "meta.json"] {
-                let src = root.appendingPathComponent("Proyectos/\(id).\(ext)"), dst = libraryURL.appendingPathComponent("\(id).\(ext)")
-                guard fm.fileExists(atPath: src.path) else { continue }
-                try? fm.removeItem(at: dst)
-                if (try? fm.copyItem(at: src, to: dst)) != nil, ext == "ffworkflow" { n += 1 }
-            }
+            guard !id.isEmpty else { continue }
+            let src = dir.appendingPathComponent("\(id).ffworkflow"), msrc = dir.appendingPathComponent("\(id).meta.json")
+            guard let doc = try? Data(contentsOf: src), let meta = try? Data(contentsOf: msrc) else { continue }
+            if let lm = localMeta(id), let om = try? JSONSerialization.jsonObject(with: meta) as? [String: Any], modified(lm) >= modified(om) { continue }
+            do {
+                try doc.write(to: libraryURL.appendingPathComponent("\(id).ffworkflow"), options: .atomic)
+                try meta.write(to: libraryURL.appendingPathComponent("\(id).meta.json"), options: .atomic)
+                n += 1
+            } catch {}
         }
         return n
     }
@@ -355,14 +166,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
 
         buildMenu()
-        ICloudBackup.shared.schedule()
-        ICloudBackup.shared.onExternalUpdate = { [weak self] ids in
-            for id in ids { self?.web.evaluateJavaScript("window.onExternalUpdate && window.onExternalUpdate('\(safeID(id))')", completionHandler: nil) }
-        }
-        Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { _ in ioQueue.async { ICloudBackup.shared.syncWorkflows() } }
-        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
-            ioQueue.async { ICloudBackup.shared.syncWorkflows() }
-        }
         let cfg = WKWebViewConfiguration()
         cfg.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
         cfg.preferences.setValue(true, forKey: "developerExtrasEnabled")
@@ -450,7 +253,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             replyHandler(try? String(contentsOf: baseTemplateURL, encoding: .utf8), nil)
         case "saveBaseTemplate":
             try? json.write(to: baseTemplateURL, atomically: true, encoding: .utf8)
-            ICloudBackup.shared.schedule()
             replyHandler(true, nil)
         case "resetBaseTemplate":
             try? FileManager.default.removeItem(at: baseTemplateURL)
@@ -475,7 +277,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     try json.write(to: libraryURL.appendingPathComponent("\(id).ffworkflow"), atomically: true, encoding: .utf8)
                     try meta.write(to: libraryURL.appendingPathComponent("\(id).meta.json"), atomically: true, encoding: .utf8)
                     if !keepLast { try? id.write(to: lastProjectURL, atomically: true, encoding: .utf8) }
-                    ICloudBackup.shared.schedule()
                     DispatchQueue.main.async { replyHandler(true, nil) }
                 } catch {
                     DispatchQueue.main.async { replyHandler(nil, error.localizedDescription) }
@@ -493,31 +294,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 let u = libraryURL.appendingPathComponent("\(id).\(ext)")
                 if FileManager.default.fileExists(atPath: u.path) { try? FileManager.default.trashItem(at: u, resultingItemURL: nil) }
             }
-            ICloudBackup.shared.archiveDeleted(id)
-            ICloudBackup.shared.removeFromWorkflows(id)
             replyHandler(true, nil)
-        case "backupStatus":
-            ioQueue.async { let st = ICloudBackup.shared.status(); DispatchQueue.main.async { replyHandler(st, nil) } }
-        case "backupSet":
-            ICloudBackup.shared.enabled = body["enabled"] as? Bool ?? true
-            if ICloudBackup.shared.enabled { ICloudBackup.shared.schedule() }
-            replyHandler(true, nil)
-        case "backupNow":
-            ioQueue.async {
-                let ok = ICloudBackup.shared.run()
-                let st = ICloudBackup.shared.status()
-                DispatchQueue.main.async { ok ? replyHandler(st, nil) : replyHandler(nil, ICloudBackup.shared.lastError ?? "Error") }
-            }
-        case "backupList":
-            ioQueue.async { let l = ICloudBackup.shared.restoreList(); DispatchQueue.main.async { replyHandler(l, nil) } }
-        case "backupRestore":
+        case "icloudImportList":
+            ioQueue.async { let l = ICloudImport.list(); DispatchQueue.main.async { replyHandler(l, nil) } }
+        case "icloudImport":
             let ids = body["ids"] as? [String] ?? []
-            ioQueue.async { let n = ICloudBackup.shared.restore(ids); DispatchQueue.main.async { replyHandler(n, nil) } }
-        case "backupReveal":
-            let r = ICloudBackup.shared.root
-            try? FileManager.default.createDirectory(at: r, withIntermediateDirectories: true)
-            NSWorkspace.shared.activateFileViewerSelecting([r])
-            replyHandler(true, nil)
+            ioQueue.async { let n = ICloudImport.importIds(ids); DispatchQueue.main.async { replyHandler(n, nil) } }
         case "libLast":
             replyHandler(try? String(contentsOf: lastProjectURL, encoding: .utf8), nil)
         case "libSetLast":

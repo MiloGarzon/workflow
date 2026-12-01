@@ -13,8 +13,10 @@ FilmFlow Workflow $VER
 2. La primera vez, abre Aplicaciones, haz clic derecho sobre la app y elige "Abrir"
    (macOS pide confirmación porque la app no está publicada en la App Store).
    Si no aparece la opción: Ajustes del Sistema › Privacidad y seguridad › "Abrir igualmente".
-3. Para traer tus proyectos: abre "Mis proyectos" › "Restaurar…" (desde iCloud Drive),
-   o "Importar archivo…" con un .ffworkflow.
+3. Inicia sesión con tu correo @filmflowtv.com; tus proyectos se guardan en tu Google Drive
+   y también los tienes en la versión web (sin conexión sigues trabajando y se sincroniza después).
+   Si tenías una copia en iCloud Drive, la app te ofrecerá traerla la primera vez.
+   También puedes usar "Importar archivo…" con un .ffworkflow.
 
 Requiere macOS 12 o superior. Funciona en Mac con Apple Silicon e Intel.
 TXT

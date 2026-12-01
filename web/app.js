@@ -10,7 +10,7 @@
     return window.FFWeb.call(cmd, data);
   }
   const isWeb = !hasNative;
-  // readable file name used for iCloud Drive/FilmFlow Workflow/Workflows (same rule as the Mac app)
+  // readable file name used for the Drive copy (same rule as the Mac app)
   const syncName = p => ([p.name || 'Proyecto', p.version || ''].join(' ').trim() || 'Proyecto').replace(/[\\/:*?"<>|]+/g, '-');
 
   // ================= export mode =================
@@ -1139,7 +1139,6 @@
       h('div', { class: 'lib-bar' }, search,
         h('button', { class: 'tb-btn', onclick: async () => { close(); await commands.open(); } }, h('span', {}, '⇪'), 'Importar archivo…'),
         h('button', { class: 'tb-btn primary', onclick: async () => { close(); await commands.new(); } }, h('span', {}, '＋'), 'Nuevo proyecto')),
-      backupBar(reload),
       crumbs,
       grid));
     ov.addEventListener('click', e => { if (e.target === ov) close(); });
@@ -1148,68 +1147,19 @@
     search.focus();
   }
 
-  // ================= iCloud Drive backup =================
-  const ago = iso => {
-    if (!iso) return 'nunca';
-    const m = Math.round((Date.now() - new Date(iso)) / 60000);
-    if (m < 1) return 'hace un momento';
-    if (m < 60) return `hace ${m} min`;
-    if (m < 1440) return `hace ${Math.round(m / 60)} h`;
-    return new Date(iso).toLocaleDateString('es-CO', { day: '2-digit', month: 'short', year: 'numeric' });
-  };
-  function backupBar(onRestored) {
-    const bar = h('div', { class: 'bk-bar' });
-    if (!hasNative) return bar;
-    const draw = async () => {
-      let st;
-      try { st = await native('backupStatus'); } catch (e) { return; }
-      bar.innerHTML = '';
-      if (!st.available) {
-        bar.append(h('span', { class: 'bk-ic off' }, '☁'), h('div', { class: 'bk-t' }, h('b', {}, 'iCloud Drive no está activo'), h('div', { class: 'hint' }, 'Actívalo en Ajustes del Sistema › Apple ID › iCloud › iCloud Drive para tener copia de seguridad.')));
-        return;
+  // ================= migración única desde iCloud Drive (solo Mac) =================
+  async function migrateFromICloud() {
+    if (!hasNative) return;
+    try {
+      if (await native('kvGet', { key: 'migration.icloud' })) return;
+      const list = await native('icloudImportList') || [];
+      if (!list.length) return;
+      const n = list.length;
+      if (confirm(`¿Traer ${n} ${n === 1 ? 'proyecto' : 'proyectos'} de tu copia en iCloud Drive?`)) {
+        await native('icloudImport', { ids: list.map(m => m.id) });
       }
-      const c = h('input', { type: 'checkbox' }); c.checked = st.enabled;
-      c.onchange = async () => { await native('backupSet', { enabled: c.checked }); if (c.checked) await native('backupNow').catch(() => { }); draw(); };
-      bar.append(
-        h('span', { class: `bk-ic ${st.enabled ? '' : 'off'}` }, '☁'),
-        h('div', { class: 'bk-t' },
-          h('b', {}, st.enabled ? 'Copia de seguridad en iCloud Drive activada' : 'Copia de seguridad en iCloud Drive desactivada'),
-          h('div', { class: 'hint' }, st.error ? `Error: ${st.error}` : st.enabled ? `Último backup ${ago(st.last)} · ${st.count} proyectos en iCloud · historial diario de 30 días` : 'Tus proyectos solo están guardados en este Mac.')),
-        h('label', { class: 'sw big', title: 'Activar o desactivar' }, c, h('span')),
-        st.enabled ? h('button', { class: 'icon-btn', onclick: async e => { e.target.textContent = 'Copiando…'; try { await native('backupNow'); toast('Backup en iCloud Drive actualizado'); } catch (err) { toast('Error: ' + err); } draw(); } }, 'Hacer backup ahora') : null,
-        h('button', { class: 'icon-btn', onclick: () => restoreDialog(onRestored) }, 'Restaurar…'),
-        h('button', { class: 'icon-btn', onclick: () => native('backupReveal') }, 'Ver en Finder'));
-    };
-    draw();
-    return bar;
-  }
-  async function restoreDialog(onRestored) {
-    const list = (await native('backupList') || []).sort((a, b) => String(b.modified).localeCompare(String(a.modified)));
-    const ov = h('div', { class: 'lib-ov', style: 'z-index:90' });
-    const close = () => ov.remove();
-    const rows = list.map(m => {
-      const c = h('input', { type: 'checkbox' }); c.checked = !m.local; c.dataset.id = m.id;
-      return h('label', { class: 'rs-row' }, c, h('div', { style: 'flex:1;min-width:0' }, h('b', {}, m.name || 'Sin nombre'), h('div', { class: 'hint' }, `${[m.code, m.version].filter(Boolean).join(' · ')} · editado ${ago(m.modified)}`)),
-        h('span', { class: `rs-tag ${m.local ? '' : 'new'}` }, m.local ? 'Ya está en este Mac' : 'No está en este Mac'));
-    });
-    const go = async () => {
-      const ids = rows.map(r => r.querySelector('input')).filter(c => c.checked).map(c => c.dataset.id);
-      if (!ids.length) return close();
-      const overwrite = list.filter(m => m.local && ids.includes(m.id)).length;
-      if (overwrite && !confirm(`${overwrite} proyecto(s) ya existen en este Mac y se reemplazarán por la copia de iCloud. ¿Continuar?`)) return;
-      if (state.dirty) await saveToLibrary();
-      const n = await native('backupRestore', { ids });
-      close();
-      if (P() && ids.includes(P().id)) { const json = await native('libLoad', { id: P().id }); if (json) loadProject(JSON.parse(json)); }
-      toast(`${n} proyecto(s) restaurados desde iCloud Drive`);
-      onRestored && onRestored();
-    };
-    ov.append(h('div', { class: 'lib', style: 'width:min(620px,100%)' },
-      h('div', { class: 'lib-h' }, h('div', {}, h('h2', {}, 'Restaurar desde iCloud Drive'), h('div', { class: 'hint' }, 'Elige los proyectos a traer a este Mac. Versiones anteriores: carpeta “Historial” en Finder.')), h('button', { class: 'icon-btn', onclick: close }, '✕')),
-      h('div', { class: 'rs-list' }, rows.length ? rows : h('div', { class: 'lib-empty' }, 'No hay proyectos en la copia de iCloud todavía.')),
-      h('div', { class: 'rs-foot' }, h('button', { class: 'tb-btn', onclick: close }, 'Cancelar'), h('button', { class: 'tb-btn primary', onclick: go }, 'Restaurar seleccionados'))));
-    ov.addEventListener('click', e => { if (e.target === ov) close(); });
-    document.body.append(ov);
+      await native('kvSet', { key: 'migration.icloud', value: 'done' });
+    } catch (e) { }
   }
 
   const commands = {
@@ -1321,6 +1271,7 @@
   (async () => {
     // login with Google (web: Google Identity Services; Mac: native sheet)
     const who = window.FFAccount ? await window.FFAccount.gate() : null;
+    if (who) await migrateFromICloud(); // antes de leer la biblioteca; lo importado sube a Drive en la primera sincronización
     let list = [];
     try { list = await native('libList') || []; } catch (e) { }
     if (!list.length) {
