@@ -1309,6 +1309,7 @@
   const pop = $('#pop');
   $('#addSecBtn').onclick = (e) => {
     e.stopPropagation();
+    if (state.readOnly) return;
     pop.innerHTML = '';
     const groups = [...new Set(PRESETS.map(p => p.group))];
     groups.forEach(g => {

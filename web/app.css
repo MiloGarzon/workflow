@@ -385,3 +385,4 @@ body.export #exportRoot .page.show { visibility: visible; }
 @media (max-width: 700px) { .team-row { grid-template-columns: 1fr auto; } .team-row .tr-d, .team-row .tr-t, .team-row .tr-v { grid-column: 1; } }
 .ro-banner { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 70; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: center; max-width: calc(100vw - 24px); padding: 10px 14px; background: var(--ui-panel); border: 1px solid var(--ui-acc); border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,.35); font-size: 13px; font-weight: 600; color: var(--ui-fg); }
 body.readonly #themeSeg, body.readonly .sb-add { opacity: .4; pointer-events: none; }
+@media (max-width: 1000px) { .ro-banner { bottom: calc(58px + env(safe-area-inset-bottom) + 8px); } }
