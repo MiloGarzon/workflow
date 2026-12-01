@@ -556,7 +556,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             ioQueue.async {
                 let fm = FileManager.default
                 for f in (try? fm.contentsOfDirectory(at: libraryURL, includingPropertiesForKeys: nil)) ?? [] { try? fm.removeItem(at: f) }
-                for u in [baseTemplateURL, lastProjectURL, kvURL] where fm.fileExists(atPath: u.path) { try? fm.removeItem(at: u) }
+                for u in [baseTemplateURL, lastProjectURL, kvURL, autosaveURL] where fm.fileExists(atPath: u.path) { try? fm.removeItem(at: u) }
                 DispatchQueue.main.async { replyHandler(true, nil) }
             }
         case "authRestore":
