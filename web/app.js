@@ -99,6 +99,7 @@
     return JSON.stringify({ id: p.id, name: p.name || 'Sin nombre', code: p.code || '', client: p.client || '', version: p.version || '', docTitle: p.docTitle || '', date: p.date || '', theme: p.theme || 'dark', accent: p.accent || '#37A14F', sections: p.sections.length, active: p.sections.filter(x => !x.hidden).length, modified: p.updatedAt || new Date().toISOString() });
   }
   let saving = null;
+  let sync = null; // motor de sincronización con Drive (solo con sesión iniciada)
   async function saveToLibrary() {
     clearTimeout(saveTimer);
     if (!P()) return;
@@ -108,11 +109,12 @@
     saving = native('libSave', { id: p.id, json: JSON.stringify(p), meta: projectMeta(p) }).catch(e => { toast('No se pudo guardar: ' + e); }).finally(() => { saving = null; });
     await saving;
     if (P() === p) { state.dirty = false; state.savedAt = new Date(); updateFileLabel(); }
+    if (sync) sync.kick(5000);
   }
 
   function updateFileLabel() {
     const name = P()?.name || 'Proyecto';
-    $('#fileName').textContent = state.dirty ? `${name} · guardando…` : `${name} · guardado${isWeb ? ' en este dispositivo' : ' en Mis proyectos'}`;
+    $('#fileName').textContent = state.dirty ? `${name} · guardando…` : `${name} · guardado`;
   }
 
   // ================= fields =================
@@ -450,8 +452,8 @@
     ed.append(h('div', { class: 'panel' }, h('div', { class: 'panel-t' }, 'Plantilla base'),
       h('div', { class: 'hint', style: 'margin-bottom:10px' }, '“Nuevo proyecto” parte de la plantilla base. Guarda este proyecto como base para que tus próximos workflows empiecen con estas secciones, textos y estilo.'),
       h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
-        h('button', { class: 'icon-btn', onclick: async () => { await native('saveBaseTemplate', { json: JSON.stringify(P()) }); toast('Plantilla base actualizada'); } }, 'Guardar como plantilla base'),
-        h('button', { class: 'icon-btn', onclick: async () => { if (confirm('¿Restaurar la plantilla base original de FilmFlow?')) { await native('resetBaseTemplate'); toast('Plantilla original restaurada'); } } }, 'Restaurar original'))
+        h('button', { class: 'icon-btn', onclick: async () => { await native('saveBaseTemplate', { json: JSON.stringify(P()) }); if (sync) sync.baseSaved(); toast('Plantilla base actualizada'); } }, 'Guardar como plantilla base'),
+        h('button', { class: 'icon-btn', onclick: async () => { if (confirm('¿Restaurar la plantilla base original de FilmFlow?')) { await native('resetBaseTemplate'); if (sync) sync.baseReset(); toast('Plantilla original restaurada'); } } }, 'Restaurar original'))
     ));
   }
 
@@ -902,7 +904,7 @@
     if (state.dirty) await saveToLibrary();
     loadProject(p);
     await saveToLibrary();
-    toast(isWeb ? `Abierto desde iCloud: ${p.name || 'Proyecto'}` : `Importado a Mis proyectos: ${p.name || 'Proyecto'}`);
+    toast(`Importado a Mis proyectos: ${p.name || 'Proyecto'}`);
   }
 
   // ================= traer hoja de otro documento =================
@@ -1059,10 +1061,11 @@
             h('button', { class: 'icon-btn', title: 'Guardar una copia como archivo .ffworkflow', onclick: async () => {
               const json = await native('libLoad', { id: m.id }); if (!json) return;
               const r = await native('exportFile', { json, name: syncName(JSON.parse(json)) }); if (r) toast(`Archivo listo: ${r}`);
-            } }, isWeb ? 'Guardar en iCloud' : 'Exportar archivo'),
+            } }, 'Exportar archivo'),
             h('button', { class: 'icon-btn danger', onclick: async () => {
               if (!confirm(`¿Eliminar “${projName(m)} ${m.version || ''}” de Mis proyectos? Se moverá a la Papelera.`)) return;
               await native('libDelete', { id: m.id });
+              if (sync) sync.noteDeleted(m.id);
               list = list.filter(x => x.id !== m.id); draw();
               if (cur) { const next = [...list].sort((a, b) => String(b.modified).localeCompare(String(a.modified)))[0]; if (next) await openFromLibrary(next.id); else { loadProject(await newFromBase()); await saveToLibrary(); } }
             } }, 'Eliminar'))));
@@ -1130,10 +1133,10 @@
 
     search.oninput = draw;
     ov.append(h('div', { class: 'lib' },
-      h('div', { class: 'lib-h' }, h('div', {}, h('h2', {}, 'Mis proyectos'), h('div', { class: 'hint' }, isWeb ? 'Se guardan en este dispositivo. Usa “Abrir desde iCloud” y “Guardar en iCloud” (carpeta iCloud Drive › FilmFlow Workflow › Workflows) para compartirlos con tu Mac.' : 'Organizados por productora › proyecto › documento. Se ordenan solos según los datos de cada proyecto (Productora, Nombre, Tipo de documento y Versión).')),
+      h('div', { class: 'lib-h' }, h('div', {}, h('h2', {}, 'Mis proyectos'), h('div', { class: 'hint' }, isWeb ? 'Se guardan en este dispositivo y se sincronizan con tu Google Drive (carpeta FilmFlow Workflow).' : 'Organizados por productora › proyecto › documento. Se ordenan solos según los datos de cada proyecto (Productora, Nombre, Tipo de documento y Versión).')),
         h('button', { class: 'icon-btn', onclick: close, title: 'Cerrar' }, '✕')),
       h('div', { class: 'lib-bar' }, search,
-        h('button', { class: 'tb-btn', onclick: async () => { close(); await commands.open(); } }, h('span', {}, '⇪'), isWeb ? 'Abrir desde iCloud' : 'Importar archivo…'),
+        h('button', { class: 'tb-btn', onclick: async () => { close(); await commands.open(); } }, h('span', {}, '⇪'), 'Importar archivo…'),
         h('button', { class: 'tb-btn primary', onclick: async () => { close(); await commands.new(); } }, h('span', {}, '＋'), 'Nuevo proyecto')),
       backupBar(reload),
       crumbs,
@@ -1227,10 +1230,9 @@
     async saveAs() {
       if (state.dirty) P().updatedAt = new Date().toISOString();
       const r = await native('exportFile', { json: JSON.stringify(P()), name: isWeb ? syncName(P()) : fileBase() });
-      if (r) toast(isWeb ? 'Elige “Guardar en Archivos” › iCloud Drive › FilmFlow Workflow › Workflows (Reemplazar)' : `Archivo guardado: ${r}`, [], 6000);
+      if (r) toast(`Archivo guardado: ${r}`);
       if (isWeb && state.dirty) saveToLibrary();
     },
-    icloud() { return commands.saveAs(); },
     async export() {
       const done = busy('Generando PDF…');
       try {
@@ -1243,7 +1245,7 @@
   };
   window.menuCommand = c => commands[c] && commands[c]();
   window.loadProjectFromNative = (json) => importJSON(json);
-  // the Mac app pulled a newer copy of a project from iCloud Drive
+  // llegó una versión más nueva del proyecto (sincronización)
   window.onExternalUpdate = async (id) => {
     if (!P() || P().id !== id || state.dirty) return;
     const json = await native('libLoad', { id });
@@ -1251,16 +1253,25 @@
     const sel = state.sel;
     loadProject(JSON.parse(json));
     if (secById(sel)) select(sel);
-    toast('Proyecto actualizado con los cambios hechos en iPhone/iPad');
+    toast('Proyecto actualizado con cambios de otro dispositivo');
   };
   window.addEventListener('beforeunload', () => { if (state.dirty) saveToLibrary(); });
 
   // ================= wire up =================
-  if (isWeb) {
-    document.body.classList.add('is-web');
-    const sv = document.querySelector('[data-cmd="save"]');
-    sv.dataset.cmd = 'icloud'; sv.title = 'Guardar una copia en iCloud Drive';
-    sv.innerHTML = '<span>☁</span><em>Guardar en iCloud</em>';
+  if (isWeb) document.body.classList.add('is-web');
+
+  function startSync(who) {
+    if (!(window.FFSync && window.FFDrive && window.FFAuth && window.FFConfig)) return;
+    sync = FFSync.create({
+      native, drive: FFDrive.create(FFAuth.transport),
+      identity: who.email, adminEmail: FFConfig.ADMIN_EMAIL, folderName: FFConfig.FOLDER,
+      nameOf: syncName, metaOf: projectMeta, uid: () => uid() + uid(),
+      editing: () => ({ id: P() && P().id, dirty: state.dirty }),
+      onStatus: s => window.FFAccount && FFAccount.setSyncState(s),
+      onRemoteUpdate: id => window.onExternalUpdate(id),
+    });
+    if (window.FFAccount) FFAccount.attachSync(sync);
+    sync.start();
   }
   document.querySelectorAll('[data-cmd]').forEach(b => b.onclick = () => commands[b.dataset.cmd]());
   document.querySelectorAll('#themeSeg button').forEach(b => b.onclick = () => { P().theme = b.dataset.theme; syncTheme(); if (state.sel === 'project') renderEditor(); changed(); });
@@ -1308,7 +1319,7 @@
   // boot
   (async () => {
     // login with Google (web only; the Mac app passes straight through for now)
-    if (window.FFAccount) await window.FFAccount.gate();
+    const who = window.FFAccount ? await window.FFAccount.gate() : null;
     let list = [];
     try { list = await native('libList') || []; } catch (e) { }
     if (!list.length) {
@@ -1317,11 +1328,12 @@
       try { const a = await native('loadAutosave'); p = a ? JSON.parse(a) : null; } catch (e) { }
       loadProject(p || await newFromBase());
       await saveToLibrary();
-      return;
+    } else {
+      let last = null;
+      try { last = await native('libLast'); } catch (e) { }
+      const id = list.some(m => m.id === last) ? last : list.sort((a, b) => String(b.modified).localeCompare(String(a.modified)))[0].id;
+      if (!(await openFromLibrary(id))) loadProject(await newFromBase());
     }
-    let last = null;
-    try { last = await native('libLast'); } catch (e) { }
-    const id = list.some(m => m.id === last) ? last : list.sort((a, b) => String(b.modified).localeCompare(String(a.modified)))[0].id;
-    if (!(await openFromLibrary(id))) loadProject(await newFromBase());
+    if (who) startSync(who);
   })();
 })();

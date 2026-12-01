@@ -65,11 +65,53 @@
     bar.append(el('div', { class: 'acct' }, btn, menu));
   }
 
-  // Indicador de sincronización (lo usará sync.js): 'idle' | 'syncing' | 'error'
-  function setSyncState(state, text) {
-    const b = document.querySelector('.acct-btn');
-    if (b) b.title = (text || '') || (state === 'syncing' ? 'Sincronizando…' : state === 'error' ? 'Error de sincronización' : '');
+  // Indicador de sincronización (chip en la barra). Recibe el status de sync.js.
+  const SYNC_TEXT = {
+    ok: 'Sincronizado',
+    syncing: 'Sincronizando…',
+    offline: 'Sin conexión: los cambios se subirán al reconectar',
+    auth: 'Reconectar con Google',
+  };
+  const SYNC_ICON = { ok: '✓', syncing: '↻', offline: '⚠', auth: '⟳', error: '!' };
+  let syncEngine = null;
+  let chip = null;
+
+  function ensureChip() {
+    if (chip && chip.isConnected) return chip;
+    const acct = document.querySelector('.toolbar .acct');
+    if (!acct) return null;
+    chip = el('button', { class: 'sync-chip', type: 'button', hidden: '' }, el('span', { class: 'sc-i' }), el('em', { class: 'sc-t' }));
+    chip.onclick = async () => {
+      if (!syncEngine) return;
+      if (chip.dataset.state === 'auth') {
+        // dentro del gesto del clic: el popup de Google puede abrirse
+        try { await window.FFAuth.reconnect(); }
+        catch (e) { chip.title = 'No se pudo reconectar: ' + ((e && e.message) || e); return; }
+      }
+      syncEngine.runOnce();
+    };
+    acct.before(chip);
+    return chip;
   }
+
+  function setSyncState(s) {
+    const c = ensureChip();
+    if (!c || !s) return;
+    const state = s.state || 'idle';
+    if (state === 'idle') { c.hidden = true; return; }
+    const text = state === 'error' ? 'Error: ' + (s.detail || 'no se pudo sincronizar') : SYNC_TEXT[state];
+    c.hidden = false;
+    c.dataset.state = state;
+    c.querySelector('.sc-i').textContent = SYNC_ICON[state] || '';
+    c.querySelector('.sc-t').textContent = text;
+    let tip = text;
+    if (state === 'ok' && s.at) { try { tip += ' · ' + new Date(s.at).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' }); } catch (e) { } }
+    if (state === 'ok' || state === 'error' || state === 'offline') tip += ' (clic para sincronizar ahora)';
+    c.title = tip;
+    c.setAttribute('aria-label', text);
+  }
+
+  function attachSync(engine) { syncEngine = engine; ensureChip(); }
 
   async function gate() {
     if (hasNative) return null; // Mac: el login nativo llega en otra tarea
@@ -79,5 +121,5 @@
     return id;
   }
 
-  window.FFAccount = { gate, setSyncState };
+  window.FFAccount = { gate, setSyncState, attachSync };
 })();

@@ -1,6 +1,6 @@
 /* FilmFlow Workflow — browser (iPhone / iPad / any browser) backend.
-   Projects live in IndexedDB on the device; iCloud Drive is reached through the system file picker
-   ("Abrir desde iCloud") and the share sheet ("Guardar en iCloud" → Guardar en Archivos). */
+   Projects live in IndexedDB on the device and sync with Google Drive (sync.js); .ffworkflow files
+   are imported with the system file picker and exported with the share sheet. */
 (function () {
   if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.native) return;
 
@@ -87,7 +87,7 @@
   async function call(cmd, data = {}) {
     switch (cmd) {
       case 'libList': return all('meta');
-      case 'libSave': await put('projects', data.id, data.json); await put('meta', data.id, JSON.parse(data.meta)); await put('kv', 'last', data.id); return true;
+      case 'libSave': await put('projects', data.id, data.json); await put('meta', data.id, JSON.parse(data.meta)); if (!data.keepLast) await put('kv', 'last', data.id); return true;
       case 'libLoad': return (await get('projects', data.id)) || null;
       case 'libDelete': await del('projects', data.id); await del('meta', data.id); return true;
       case 'libLast': return (await get('kv', 'last')) || null;
