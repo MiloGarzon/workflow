@@ -52,6 +52,42 @@
     return ((id.name || id.email || '?').trim().split(/\s+/).map(w => w[0]).slice(0, 2).join('') || '?').toUpperCase();
   }
 
+  function say(msg) {
+    const t = document.querySelector('#toast');
+    if (t) { t.textContent = msg; t.classList.add('show'); setTimeout(() => t.classList.remove('show'), 6000); }
+    else alert(msg);
+  }
+
+  // Cierra sesión sin perder trabajo que no llegó a Drive.
+  async function signOut(btn) {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try {
+      let n = 0;
+      if (syncEngine) {
+        try { await syncEngine.runOnce(); } catch (e) { /* sin conexión o sin sesión: se cuenta lo pendiente igual */ }
+        try { n = await syncEngine.pending(); } catch (e) { n = 1; }
+      }
+      if (n > 0 && !confirm('Hay ' + n + ' cambios sin subir a Drive. Si cierras sesión se perderán. ¿Cerrar sesión igual?')) {
+        btn.disabled = false; return;
+      }
+      if (syncEngine) await syncEngine.stop();
+      try {
+        if (hasNative) await window.webkit.messageHandlers.native.postMessage({ cmd: 'libWipe' });
+        else await window.FFWeb.call('libWipe', {});
+      } catch (e) {
+        say('No se pudo borrar los datos locales; la sesión sigue abierta: ' + ((e && e.message) || e));
+        if (syncEngine) syncEngine.start();
+        btn.disabled = false; return;
+      }
+      await window.FFAuth.signOut();
+      location.reload();
+    } catch (e) {
+      say('No se pudo cerrar sesión: ' + ((e && e.message) || e));
+      btn.disabled = false;
+    }
+  }
+
   function mountMenu(id) {
     const bar = document.querySelector('.toolbar');
     if (!bar || bar.querySelector('.acct')) return;
@@ -60,7 +96,9 @@
     else btn.textContent = initials(id);
     const name = el('div', { class: 'an' }); name.textContent = id.name;
     const email = el('div', { class: 'ae' }); email.textContent = id.email;
-    const menu = el('div', { class: 'acct-menu', hidden: '' }, name, email);
+    const out = el('button', { class: 'tb-btn', type: 'button' }, 'Cerrar sesión');
+    out.onclick = () => signOut(out);
+    const menu = el('div', { class: 'acct-menu', hidden: '' }, name, email, out);
     btn.onclick = (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; };
     document.addEventListener('click', (e) => { if (!menu.contains(e.target)) menu.hidden = true; });
     bar.append(el('div', { class: 'acct' }, btn, menu));

@@ -278,6 +278,7 @@
     let running = null;
     let again = false;
     function runOnce() {
+      if (stopped) return Promise.resolve();
       if (running) { again = true; return running; }
       running = (async () => {
         do { again = false; await cycle(); } while (again);
@@ -287,7 +288,9 @@
 
     // disparadores automáticos: no insisten si hace falta reconectar (eso pide un clic)
     let timer = null;
+    let stopped = false;
     function kick(ms) {
+      if (stopped) return;
       clearTimeout(timer);
       timer = setTimeout(() => { timer = null; if (status.state !== 'auth') runOnce(); }, ms || 0);
     }
@@ -317,17 +320,36 @@
     let started = false;
     function start() {
       if (started) return;
-      started = true;
+      started = true; stopped = false;
       runOnce();
       if (typeof window === 'undefined') return;
-      setInterval(() => { if (!document.hidden) kick(0); }, INTERVAL);
-      window.addEventListener('online', () => kick(0));
-      window.addEventListener('offline', () => setStatus({ state: 'offline' }));
-      window.addEventListener('focus', () => kick(0));
-      document.addEventListener('visibilitychange', () => { if (!document.hidden) kick(0); });
+      const onVis = () => { if (!document.hidden) kick(0); };
+      const onOffline = () => setStatus({ state: 'offline' });
+      const onKick = () => kick(0);
+      const iv = setInterval(onVis, INTERVAL);
+      window.addEventListener('online', onKick);
+      window.addEventListener('offline', onOffline);
+      window.addEventListener('focus', onKick);
+      document.addEventListener('visibilitychange', onVis);
+      unbind = () => {
+        clearInterval(iv);
+        window.removeEventListener('online', onKick);
+        window.removeEventListener('offline', onOffline);
+        window.removeEventListener('focus', onKick);
+        document.removeEventListener('visibilitychange', onVis);
+      };
     }
 
-    return { runOnce, kick, noteDeleted, start, pending, baseSaved, baseReset, status: () => status };
+    // Detiene todo disparador y espera al ciclo en curso (p. ej. antes de borrar la biblioteca al cerrar sesión).
+    let unbind = null;
+    async function stop() {
+      stopped = true; started = false; again = false;
+      clearTimeout(timer); timer = null;
+      if (unbind) { unbind(); unbind = null; }
+      if (running) { try { await running; } catch (e) { } }
+    }
+
+    return { runOnce, kick, noteDeleted, start, stop, pending, baseSaved, baseReset, status: () => status };
   }
 
   const api = { create, BASE_ID };

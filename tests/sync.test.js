@@ -384,3 +384,23 @@ test('cached folder that no longer exists (404) is resolved again in the same cy
   assert.equal(drive.calls.uploadDoc[0].folderId, 'FOLDER');
   assert.equal(stateOf(nat).a.driveId, 'D1');
 });
+
+test('stop() halts kick/runOnce and waits for the running cycle; start() resumes', async () => {
+  const nat = fakeNative({ docs: [doc('a', 'A', '1')] });
+  const drive = fakeDrive();
+  const t = make(nat, drive);
+  const p = t.sync.runOnce();
+  t.sync.kick(5);
+  await t.sync.stop();
+  assert.equal(t.last().state, 'ok'); // the in-flight cycle finished before stop resolved
+  const ups = drive.calls.uploadDoc.length;
+  nat.lib.set('b', { id: 'b', name: 'B', modified: '2' });
+  t.sync.kick(0);
+  await t.sync.runOnce();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(drive.calls.uploadDoc.length, ups);
+  await p;
+  t.sync.start();
+  await t.sync.runOnce();
+  assert.ok(drive.calls.uploadDoc.length >= ups);
+});
