@@ -882,8 +882,8 @@
     const json = await native('libLoad', { id });
     if (!json) { toast('No se encontró el proyecto'); return false; }
     loadProject(JSON.parse(json));
-    // marks as last opened; the web only touches the pointer so it never rewrites content a sync just replaced
-    if (isWeb) native('libSetLast', { id: P().id }); else native('libSave', { id: P().id, json, meta: projectMeta(P()) });
+    // marks as last opened; only touches the pointer so it never rewrites content a sync just replaced
+    native('libSetLast', { id: P().id });
     return true;
   }
   async function newFromBase() {
@@ -1319,7 +1319,7 @@
 
   // boot
   (async () => {
-    // login with Google (web only; the Mac app passes straight through for now)
+    // login with Google (web: Google Identity Services; Mac: native sheet)
     const who = window.FFAccount ? await window.FFAccount.gate() : null;
     let list = [];
     try { list = await native('libList') || []; } catch (e) { }

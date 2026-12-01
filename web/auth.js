@@ -154,6 +154,66 @@
       if (t && window.google && google.accounts && google.accounts.oauth2.revoke) google.accounts.oauth2.revoke(t, () => { });
       await saveIdentity(null);
     };
+
+    // ===== Mac: login nativo (ASWebAuthenticationSession) y proxy de Drive. Los tokens no llegan a JS.
+    if (hasNative) {
+      const SCOPES = BASE_SCOPE.split(' ');
+      // errores del puente: "auth:..." → AuthError, "network:..." → TypeError (sync.js lo trata como sin conexión)
+      const mapError = (e) => {
+        const m = String((e && e.message) || e || '');
+        if (m.startsWith('auth:')) return new window.FFDrive.AuthError(m.slice(5));
+        if (m.startsWith('network:')) return new TypeError('network error: ' + m.slice(8));
+        if (m.startsWith('cancel:')) { const c = new Error(m.slice(7)); c.cancelled = true; return c; }
+        return e instanceof Error ? e : new Error(m);
+      };
+      const nat = async (cmd, data) => { try { return await call(cmd, data); } catch (e) { throw mapError(e); } };
+
+      async function accept(info) {
+        let id;
+        try { id = checkIdentity(info); }
+        catch (e) { await call('authSignOut').catch(() => { }); throw e; }
+        identity = id;
+        await saveIdentity(id);
+        return id;
+      }
+
+      api.restore = async function () {
+        let info = null;
+        try { info = await call('authRestore'); } catch (e) { info = null; }
+        if (!info) { identity = null; await saveIdentity(null).catch(() => { }); return null; }
+        try { return await accept(info); } catch (e) { identity = null; await saveIdentity(null).catch(() => { }); return null; }
+      };
+      api.signIn = async function () {
+        const prev = identity || await loadKvIdentity();
+        const info = await nat('authSignIn', { clientId: cfg().MAC_CLIENT_ID, scopes: SCOPES, hint: (prev && prev.email) || '' });
+        return accept(info);
+      };
+      api.transport = (req) => nat('driveRequest', {
+        method: req.method || 'GET', url: req.url, headers: req.headers || {}, body: req.body == null ? null : String(req.body)
+      });
+      // Requiere gesto del usuario: vuelve a abrir la hoja de Google con la misma cuenta.
+      api.reconnect = async function () {
+        const want = identity && identity.email;
+        const info = await nat('authSignIn', { clientId: cfg().MAC_CLIENT_ID, scopes: SCOPES, hint: want || '' });
+        const id = checkIdentity(info);
+        if (want && id.email.toLowerCase() !== want.toLowerCase()) {
+          await call('authSignOut').catch(() => { });
+          identity = null; await saveIdentity(null);
+          throw new Error('Inicia sesión con ' + want);
+        }
+        identity = id;
+        await saveIdentity(id);
+        return true;
+      };
+      api.ensureScope = async function (scope) {
+        try { return !!(await nat('authAddScope', { scope })); } catch (e) { return false; }
+      };
+      api.signOut = async function () {
+        identity = null;
+        await call('authSignOut').catch(() => { });
+        await saveIdentity(null);
+      };
+    }
   }
 
   if (typeof module === 'object') module.exports = api; else window.FFAuth = api;

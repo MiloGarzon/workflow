@@ -17,6 +17,7 @@ let libraryURL: URL = {
     return u
 }()
 let lastProjectURL = appSupport.appendingPathComponent("ultimo-proyecto.txt")
+let kvURL = appSupport.appendingPathComponent("kv", isDirectory: true)
 let ioQueue = DispatchQueue(label: "com.filmflowtv.workflow.io", qos: .userInitiated)
 func safeID(_ s: String) -> String { String(s.filter { $0.isLetter || $0.isNumber || $0 == "-" }.prefix(64)) }
 
@@ -467,12 +468,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         case "libSave":
             let id = safeID(body["id"] as? String ?? "")
             let meta = body["meta"] as? String ?? "{}"
+            let keepLast = body["keepLast"] as? Bool ?? false
             guard !id.isEmpty else { replyHandler(nil, "id vacío"); return }
             ioQueue.async {
                 do {
                     try json.write(to: libraryURL.appendingPathComponent("\(id).ffworkflow"), atomically: true, encoding: .utf8)
                     try meta.write(to: libraryURL.appendingPathComponent("\(id).meta.json"), atomically: true, encoding: .utf8)
-                    try? id.write(to: lastProjectURL, atomically: true, encoding: .utf8)
+                    if !keepLast { try? id.write(to: lastProjectURL, atomically: true, encoding: .utf8) }
                     ICloudBackup.shared.schedule()
                     DispatchQueue.main.async { replyHandler(true, nil) }
                 } catch {
@@ -518,6 +520,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             replyHandler(true, nil)
         case "libLast":
             replyHandler(try? String(contentsOf: lastProjectURL, encoding: .utf8), nil)
+        case "libSetLast":
+            let id = safeID(body["id"] as? String ?? "")
+            guard !id.isEmpty else { replyHandler(nil, "id vacío"); return }
+            ioQueue.async {
+                try? id.write(to: lastProjectURL, atomically: true, encoding: .utf8)
+                DispatchQueue.main.async { replyHandler(true, nil) }
+            }
+        case "kvGet":
+            let key = safeID(body["key"] as? String ?? "")
+            guard !key.isEmpty else { replyHandler(nil, "clave vacía"); return }
+            ioQueue.async {
+                let s = try? String(contentsOf: kvURL.appendingPathComponent("\(key).txt"), encoding: .utf8)
+                DispatchQueue.main.async { replyHandler(s, nil) }
+            }
+        case "kvSet":
+            let key = safeID(body["key"] as? String ?? "")
+            guard !key.isEmpty else { replyHandler(nil, "clave vacía"); return }
+            let value = body["value"] as? String   // null (NSNull) o ausente → borrar
+            ioQueue.async {
+                let u = kvURL.appendingPathComponent("\(key).txt")
+                do {
+                    if let value {
+                        try FileManager.default.createDirectory(at: kvURL, withIntermediateDirectories: true)
+                        try value.write(to: u, atomically: true, encoding: .utf8)
+                    } else if FileManager.default.fileExists(atPath: u.path) {
+                        try FileManager.default.removeItem(at: u)
+                    }
+                    DispatchQueue.main.async { replyHandler(true, nil) }
+                } catch {
+                    DispatchQueue.main.async { replyHandler(nil, error.localizedDescription) }
+                }
+            }
+        case "libWipe":
+            ioQueue.async {
+                let fm = FileManager.default
+                for f in (try? fm.contentsOfDirectory(at: libraryURL, includingPropertiesForKeys: nil)) ?? [] { try? fm.removeItem(at: f) }
+                for u in [baseTemplateURL, lastProjectURL, kvURL] where fm.fileExists(atPath: u.path) { try? fm.removeItem(at: u) }
+                DispatchQueue.main.async { replyHandler(true, nil) }
+            }
+        case "authRestore":
+            replyHandler(GoogleAuth.shared.restore(), nil)
+        case "authSignIn":
+            let clientId = body["clientId"] as? String ?? ""
+            let scopes = body["scopes"] as? [String] ?? []
+            GoogleAuth.shared.signIn(clientId: clientId, scopes: scopes, anchor: window, hint: body["hint"] as? String) { r in
+                switch r {
+                case .success(let info): replyHandler(info, nil)
+                case .failure(let e): replyHandler(nil, e.bridgeMessage)
+                }
+            }
+        case "authAddScope":
+            GoogleAuth.shared.addScope(body["scope"] as? String ?? "", anchor: window) { r in
+                switch r {
+                case .success(let ok): replyHandler(ok, nil)
+                case .failure(let e): replyHandler(nil, e.bridgeMessage)
+                }
+            }
+        case "authSignOut":
+            GoogleAuth.shared.signOut()
+            replyHandler(true, nil)
+        case "driveRequest":
+            var headers: [String: String] = [:]
+            for (k, v) in body["headers"] as? [String: Any] ?? [:] { headers[k] = "\(v)" }
+            GoogleAuth.shared.request(method: body["method"] as? String ?? "GET", url: body["url"] as? String ?? "",
+                                      headers: headers, body: body["body"] as? String) { r in
+                switch r {
+                case .success(let o): replyHandler(o, nil)
+                case .failure(let e): replyHandler(nil, e.bridgeMessage)
+                }
+            }
         case "exportFile":
             let p = NSSavePanel()
             p.allowedContentTypes = [docType]

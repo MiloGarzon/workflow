@@ -4,8 +4,8 @@ set -e
 cd "$(dirname "$0")"
 APP="build/FilmFlow Workflow.app"
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" build/tmp
-swiftc -O -swift-version 5 -target arm64-apple-macos12 Sources/main.swift -o build/tmp/ff-arm64
-swiftc -O -swift-version 5 -target x86_64-apple-macos12 Sources/main.swift -o build/tmp/ff-x86 2>/dev/null && \
+swiftc -O -swift-version 5 -target arm64-apple-macos12 Sources/*.swift -o build/tmp/ff-arm64
+swiftc -O -swift-version 5 -target x86_64-apple-macos12 Sources/*.swift -o build/tmp/ff-x86 2>/dev/null && \
   lipo -create build/tmp/ff-arm64 build/tmp/ff-x86 -output "$APP/Contents/MacOS/FilmFlowWorkflow" || \
   cp build/tmp/ff-arm64 "$APP/Contents/MacOS/FilmFlowWorkflow"
 cp -R web "$APP/Contents/Resources/web"

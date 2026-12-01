@@ -2,7 +2,8 @@
 (function () {
   const hasNative = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.native);
   const cfg = () => window.FFConfig || {};
-  const pending = () => !cfg().WEB_CLIENT_ID || cfg().WEB_CLIENT_ID === 'PENDIENTE';
+  const clientId = () => hasNative ? cfg().MAC_CLIENT_ID : cfg().WEB_CLIENT_ID;
+  const pending = () => !clientId() || clientId() === 'PENDIENTE';
 
   function el(tag, attrs, ...kids) {
     const n = document.createElement(tag);
@@ -30,7 +31,7 @@
           screen.remove();
           resolve(id);
         } catch (e) {
-          err.textContent = e && e.message ? e.message : 'No se pudo iniciar sesión';
+          err.textContent = e && e.cancelled ? '' : (e && e.message ? e.message : 'No se pudo iniciar sesión');
           btn.disabled = false;
         }
       };
@@ -114,7 +115,6 @@
   function attachSync(engine) { syncEngine = engine; ensureChip(); }
 
   async function gate() {
-    if (hasNative) return null; // Mac: el login nativo llega en otra tarea
     let id = await window.FFAuth.restore();
     if (!id) id = await showLogin();
     mountMenu(id);
