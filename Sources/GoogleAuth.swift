@@ -33,6 +33,7 @@ final class GoogleAuth: NSObject, ASWebAuthenticationPresentationContextProvidin
     static let shared = GoogleAuth()
 
     static let domain = "filmflowtv.com"
+    static let driveFileScope = "https://www.googleapis.com/auth/drive.file"
     static let keychainService = "com.filmflowtv.workflow.google"
     static let allowedPrefixes = ["https://www.googleapis.com/", "https://openidconnect.googleapis.com/"]
     let authURL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -159,6 +160,15 @@ final class GoogleAuth: NSObject, ASWebAuthenticationPresentationContextProvidin
                             self.revoke(newRefresh ?? access)   // solo el token nuevo
                             completion(.failure(.other("Inicia sesión con " + expected))); return
                         }
+                        // permisos realmente concedidos (Google devuelve "scope" separado por espacios).
+                        // Sin "scope" no se supone nada: sin drive.file la sincronización fallaría para siempre.
+                        let granted = (obj["scope"] as? String)?.split(separator: " ").map(String.init) ?? []
+                        guard granted.contains(Self.driveFileScope) else {
+                            // no se revoca: podría ser la sesión actual (reconectar); la próxima vez se pide el consentimiento
+                            self.defaults.set(false, forKey: self.kConsented)
+                            completion(.failure(.other("FilmFlow necesita permiso para sus archivos en Google Drive. Vuelve a intentarlo y marca la casilla de Google Drive.")))
+                            return
+                        }
                         // si cambió de cuenta, borra el refresh token anterior
                         if let old = self.account?["email"] as? String, old != email {
                             self.deleteRefreshToken(for: old)
@@ -174,8 +184,6 @@ final class GoogleAuth: NSObject, ASWebAuthenticationPresentationContextProvidin
                         }
                         self.defaults.set(true, forKey: self.kConsented)
                         self.cached = (access, Date().addingTimeInterval(expires - 60))
-                        // permisos realmente concedidos (Google devuelve "scope" separado por espacios)
-                        let granted = (obj["scope"] as? String)?.split(separator: " ").map(String.init) ?? scopes
                         self.account = ["email": email, "clientId": clientId, "scopes": scopes, "granted": granted, "identity": info]
                         completion(.success(info))
                     }

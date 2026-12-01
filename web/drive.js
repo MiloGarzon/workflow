@@ -22,6 +22,16 @@
     }
   }
 
+  // 403 por falta de permiso del token (p. ej. casilla de Drive desmarcada): se arregla reconectando.
+  // Otros 403 (insufficientFilePermissions, cuotas...) siguen siendo DriveError.
+  function scopeMissing(body) {
+    let e;
+    try { e = JSON.parse(body).error; } catch (x) { return false; }
+    if (!e) return false;
+    if ((e.errors || []).some((x) => x && x.reason === 'insufficientPermissions')) return true;
+    return (e.details || []).some((x) => x && x.reason === 'ACCESS_TOKEN_SCOPE_INSUFFICIENT');
+  }
+
   const esc = (s) => String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
   const qs = (o) => Object.entries(o).map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
 
@@ -29,6 +39,7 @@
     async function call(req) {
       const res = await transport(req);
       if (res.status === 401) throw new AuthError(res.body);
+      if (res.status === 403 && scopeMissing(res.body)) throw new AuthError(res.body);
       if (res.status >= 400) throw new DriveError(res.status, res.body);
       return res;
     }
@@ -64,7 +75,7 @@
     async function findOrCreateFolder(name) {
       const found = await listAll(
         "name='" + esc(name) + "' and mimeType='" + FOLDER_MIME + "' and 'root' in parents and trashed=false",
-        'files(id)');
+        'files(id)', { orderBy: 'createdTime' }); // todos los dispositivos eligen la carpeta más antigua
       if (found.length) return found[0].id;
       const made = await json({
         method: 'POST', url: API + '/files?' + qs({ fields: 'id' }), headers: JSON_H,

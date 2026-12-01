@@ -2,7 +2,8 @@
 // checkIdentity es puro y testeable en Node; el resto necesita navegador.
 (function () {
   const root = typeof window !== 'undefined' ? window : {};
-  const BASE_SCOPE = 'openid email profile https://www.googleapis.com/auth/drive.file';
+  const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+  const BASE_SCOPE = 'openid email profile ' + DRIVE_SCOPE;
   const USERINFO = 'https://openidconnect.googleapis.com/v1/userinfo';
 
   function checkIdentity(u, domain) {
@@ -27,7 +28,7 @@
     let client = null;
     let pending = null;    // { resolve, reject }
     let inflight = null;   // promesa compartida de la petición de token en curso
-    let extraScope = '';
+    let needConsent = false; // la última respuesta no traía Drive: volver a mostrar la pantalla de permisos
 
     async function loadKvIdentity() {
       try { const s = await call('kvGet', { key: 'auth.identity' }); return s ? JSON.parse(s) : null; }
@@ -36,6 +37,7 @@
     const saveIdentity = (id) => call('kvSet', { key: 'auth.identity', value: id ? JSON.stringify(id) : null });
 
     function gis() {
+      // index.html solo carga GSI fuera de la app de Mac
       if (!(window.google && google.accounts && google.accounts.oauth2)) throw new Error('No se pudo cargar Google. Revisa tu conexión.');
       if (!client) {
         client = google.accounts.oauth2.initTokenClient({
@@ -58,6 +60,7 @@
     }
 
     // Pide un token. `opts` se pasa a requestAccessToken (prompt, hint, scope...).
+    // Devuelve la respuesta de Google sin instalarla: quien llama la verifica antes de usarla.
     function requestToken(opts) {
       if (inflight) return inflight;
       inflight = new Promise((resolve, reject) => {
@@ -66,17 +69,43 @@
           pending = { resolve, reject };
           c.requestAccessToken(opts);
         } catch (e) { pending = null; reject(e); }
-      }).then((r) => {
-        token = { value: r.access_token, exp: Date.now() + (Number(r.expires_in || 3600) - 60) * 1000 };
-        return r;
       }).finally(() => { inflight = null; });
       return inflight;
     }
+    const asToken = (r) => ({ value: r.access_token, exp: Date.now() + (Number(r.expires_in || 3600) - 60) * 1000 });
+    const revoke = (v) => { try { if (v && window.google && google.accounts && google.accounts.oauth2.revoke) google.accounts.oauth2.revoke(v, () => { }); } catch (e) { } };
+    const hasDrive = (r) => {
+      try { return !!google.accounts.oauth2.hasGrantedAllScopes(r, DRIVE_SCOPE); } catch (e) { return false; }
+    };
+    const NO_DRIVE = 'FilmFlow necesita permiso para sus archivos en Google Drive. Vuelve a intentarlo y marca la casilla de Google Drive.';
 
-    async function fetchUserinfo() {
-      const res = await fetch(USERINFO, { headers: { Authorization: 'Bearer ' + token.value } });
+    async function fetchUserinfo(value) {
+      const res = await fetch(USERINFO, { headers: { Authorization: 'Bearer ' + value } });
       if (!res.ok) throw new Error('No se pudo verificar la cuenta');
       return res.json();
+    }
+
+    // AuthError con el mensaje legible (el chip "Reconectar con Google" lo muestra)
+    const authError = (msg) => { const e = new window.FFDrive.AuthError(msg); e.message = msg; return e; };
+
+    // Token de renovación / reconexión / permiso extra: solo se acepta si es de la cuenta con sesión.
+    async function acquire(opts) {
+      const want = identity && identity.email;
+      if (!want) throw authError('Sin sesión');
+      if (needConsent && opts.prompt !== 'none') opts = { ...opts, prompt: 'consent' };
+      const r = await requestToken(opts);
+      const t = asToken(r);
+      let info;
+      try { info = await fetchUserinfo(t.value); }
+      catch (e) { if (e instanceof TypeError) throw e; throw authError(String((e && e.message) || e)); }
+      if (String((info && info.email) || '').toLowerCase() !== String(want).toLowerCase()) {
+        revoke(t.value); // el token nuevo nunca se instala; el de la sesión sigue igual
+        throw authError('Inicia sesión con ' + want);
+      }
+      if (!hasDrive(r)) { needConsent = true; throw authError(NO_DRIVE); }
+      needConsent = false;
+      token = t;
+      return r;
     }
 
     api.restore = async function () {
@@ -86,16 +115,21 @@
     api.identity = () => identity;
 
     api.signIn = async function () {
-      const opts = { prompt: identity ? '' : 'select_account' };
+      const opts = { prompt: needConsent ? 'consent' : identity ? '' : 'select_account' };
       if (identity && identity.email) opts.hint = identity.email;
-      await requestToken(opts);
+      const r = await requestToken(opts);
+      const t = asToken(r);
       let id;
-      try { id = checkIdentity(await fetchUserinfo()); }
-      catch (e) {
-        const t = token && token.value; token = null;
-        if (t && google.accounts.oauth2.revoke) google.accounts.oauth2.revoke(t, () => { });
+      try {
+        id = checkIdentity(await fetchUserinfo(t.value));
+        // casilla de Drive desmarcada en la pantalla de permisos: sin ella no hay sincronización
+        if (!hasDrive(r)) { needConsent = true; throw new Error(NO_DRIVE); }
+      } catch (e) {
+        revoke(t.value);
         throw e;
       }
+      needConsent = false;
+      token = t;
       identity = id;
       await saveIdentity(id);
       return id;
@@ -104,7 +138,7 @@
     async function silent() {
       const opts = { prompt: 'none' };
       if (identity && identity.email) opts.hint = identity.email;
-      await requestToken(opts);
+      await acquire(opts);
     }
 
     async function validToken() {
@@ -125,9 +159,9 @@
       };
       const AuthError = window.FFDrive.AuthError;
       let res;
-      try { res = await run(false); } catch (e) { if (e instanceof TypeError) throw e; throw new AuthError(String(e && e.message || e)); }
+      try { res = await run(false); } catch (e) { if (e instanceof TypeError || e instanceof AuthError) throw e; throw new AuthError(String(e && e.message || e)); }
       if (res.status === 401) {
-        try { res = await run(true); } catch (e) { if (e instanceof TypeError) throw e; throw new AuthError(String(e && e.message || e)); }
+        try { res = await run(true); } catch (e) { if (e instanceof TypeError || e instanceof AuthError) throw e; throw new AuthError(String(e && e.message || e)); }
         if (res.status === 401) throw new AuthError(await res.text());
       }
       return { status: res.status, body: await res.text(), location: res.headers.get('Location') || undefined };
@@ -137,13 +171,17 @@
     api.reconnect = async function () {
       const opts = { prompt: '' };
       if (identity && identity.email) opts.hint = identity.email;
-      await requestToken(opts);
+      await acquire(opts);
       return true;
     };
 
     api.ensureScope = async function (scope) {
       try {
-        const r = await requestToken({ scope: BASE_SCOPE + ' ' + scope, include_granted_scopes: true, prompt: '' });
+        // no reutilizar una petición en curso: puede ser de los permisos base, sin `scope`
+        while (inflight) await inflight.catch(() => { });
+        const opts = { scope: BASE_SCOPE + ' ' + scope, include_granted_scopes: true, prompt: '' };
+        if (identity && identity.email) opts.hint = identity.email;
+        const r = await acquire(opts);
         return google.accounts.oauth2.hasGrantedAllScopes(r, ...scope.split(' '));
       } catch (e) { return false; }
     };

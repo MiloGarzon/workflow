@@ -100,10 +100,25 @@ test('401 -> AuthError, 500 -> DriveError with status', async () => {
     (e) => e instanceof FFDrive.DriveError && e.status === 500);
 });
 
+test('403 por permisos del token -> AuthError; otros 403 -> DriveError', async () => {
+  const scope = j({ error: { code: 403, errors: [{ reason: 'insufficientPermissions' }] } });
+  await assert.rejects(FFDrive.create(fake([{ status: 403, body: scope }]).transport).downloadDoc('x'),
+    (e) => e instanceof FFDrive.AuthError);
+  const scope2 = j({ error: { code: 403, details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' }] } });
+  await assert.rejects(FFDrive.create(fake([{ status: 403, body: scope2 }]).transport).downloadDoc('x'),
+    (e) => e instanceof FFDrive.AuthError);
+  const file = j({ error: { code: 403, errors: [{ reason: 'insufficientFilePermissions' }] } });
+  await assert.rejects(FFDrive.create(fake([{ status: 403, body: file }]).transport).downloadDoc('x'),
+    (e) => !(e instanceof FFDrive.AuthError) && e instanceof FFDrive.DriveError && e.status === 403);
+  await assert.rejects(FFDrive.create(fake([{ status: 403, body: 'no json' }]).transport).downloadDoc('x'),
+    (e) => !(e instanceof FFDrive.AuthError) && e.status === 403);
+});
+
 test('findOrCreateFolder: finds existing, escapes quotes, else creates', async () => {
   let f = fake([{ body: j({ files: [{ id: 'FOLD' }] }) }]);
   assert.equal(await FFDrive.create(f.transport).findOrCreateFolder("Bob's"), 'FOLD');
   assert.ok(f.calls[0].url.includes(encodeURIComponent("name='Bob\\'s'")));
+  assert.ok(f.calls[0].url.includes('orderBy=createdTime'));
   f = fake([{ body: j({ files: [] }) }, { body: j({ id: 'NEW' }) }]);
   assert.equal(await FFDrive.create(f.transport).findOrCreateFolder('FilmFlow Workflow'), 'NEW');
   assert.equal(f.calls[1].method, 'POST');
