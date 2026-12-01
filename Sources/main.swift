@@ -34,18 +34,30 @@ enum ICloudImport {
         guard let d = try? Data(contentsOf: libraryURL.appendingPathComponent("\(id).meta.json")) else { return nil }
         return try? JSONSerialization.jsonObject(with: d) as? [String: Any]
     }
-    /// Proyectos de iCloud que faltan en local o son más nuevos
-    static func list() -> [[String: Any]] {
+    /// Proyectos de iCloud que faltan en local o son más nuevos (items) y archivos aún sin descargar (pending).
+    /// Los marcadores ".nombre.icloud" son archivos desalojados: se pide su descarga (no escribe nada) y se cuentan como pendientes.
+    static func list() -> [String: Any] {
         let files = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
         var out: [[String: Any]] = []
-        for f in files where f.lastPathComponent.hasSuffix(".meta.json") {
+        var pending = Set<String>()
+        for f in files {
+            let n = f.lastPathComponent
+            if n.hasPrefix(".") && n.hasSuffix(".icloud") {
+                let real = String(n.dropFirst().dropLast(".icloud".count))
+                try? fm.startDownloadingUbiquitousItem(at: dir.appendingPathComponent(real))
+                if let id = real.split(separator: ".").first { pending.insert(String(id)) }
+                continue
+            }
+            guard n.hasSuffix(".meta.json") else { continue }
             guard let d = try? Data(contentsOf: f), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let raw = o["id"] as? String else { continue }
             let id = safeID(raw)
             guard !id.isEmpty, fm.fileExists(atPath: dir.appendingPathComponent("\(id).ffworkflow").path) else { continue }
             if let lm = localMeta(id), modified(lm) >= modified(o) { continue }
             out.append(o)
         }
-        return out
+        // un proyecto con algún archivo pendiente no se ofrece hasta que baje completo
+        out = out.filter { !pending.contains(safeID($0["id"] as? String ?? "")) }
+        return ["items": out, "pending": pending.count]
     }
     static func importIds(_ ids: [String]) -> Int {
         var n = 0

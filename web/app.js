@@ -1152,13 +1152,19 @@
     if (!hasNative) return;
     try {
       if (await native('kvGet', { key: 'migration.icloud' })) return;
-      const list = await native('icloudImportList') || [];
+      const r = await native('icloudImportList') || {};
+      const list = r.items || [], pending = r.pending || 0;
+      if (pending) toast(`${pending} ${pending === 1 ? 'proyecto' : 'proyectos'} de iCloud todavía se ${pending === 1 ? 'está' : 'están'} descargando; se ofrecerán la próxima vez que abras la app`);
       if (!list.length) return;
       const n = list.length;
+      let done = true;
       if (confirm(`¿Traer ${n} ${n === 1 ? 'proyecto' : 'proyectos'} de tu copia en iCloud Drive?`)) {
-        await native('icloudImport', { ids: list.map(m => m.id) });
+        const got = await native('icloudImport', { ids: list.map(m => m.id) });
+        if (got) toast(`${got} ${got === 1 ? 'proyecto traído' : 'proyectos traídos'} desde iCloud`);
+        if (got < n) done = false;
       }
-      await native('kvSet', { key: 'migration.icloud', value: 'done' });
+      if (pending) done = false;
+      if (done) await native('kvSet', { key: 'migration.icloud', value: 'done' });
     } catch (e) { }
   }
 
