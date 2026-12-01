@@ -122,6 +122,12 @@
         lastFail = 'account';
         throw authError('Inicia sesión con ' + want);
       }
+      // la sesión cambió mientras Google respondía (cerrar sesión, otra cuenta): no instalar ni guardar
+      if (String((identity && identity.email) || '').toLowerCase() !== String(want).toLowerCase()) {
+        revoke(t.value);
+        lastFail = 'account';
+        throw authError('La sesión cambió');
+      }
       if (!hasDrive(r)) { needConsent = true; lastFail = 'drive'; throw authError(NO_DRIVE); }
       needConsent = false;
       lastFail = null;

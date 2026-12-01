@@ -129,12 +129,11 @@
   let signingOut = false;
 
   // Sin token válido tras recargar: Google solo abre su ventana dentro de un gesto del usuario.
-  // Se escucha UN gesto cualquiera (captura) y ahí mismo se pide el token; si falla queda el chip explícito.
+  // Se escucha UN clic cualquiera (captura) y ahí mismo se pide el token; si falla queda el chip explícito.
+  // Solo clic: una tecla abriría el popup en medio de lo que se escribe; con teclado queda el chip.
   let gestureArmed = false;
   let gestureTried = false; // ya se intentó en este estado 'auth': no insistir con más popups
-  const MOD_KEYS = ['Escape', 'Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Fn', 'FnLock', 'AltGraph', 'Hyper', 'Super', 'OS', 'NumLock', 'ScrollLock'];
   function onGesture(e) {
-    if (e.type === 'keydown' && (MOD_KEYS.includes(e.key) || e.isComposing)) return;
     // el chip y el menú de cuenta tienen su propio clic (reconectar / cerrar sesión)
     const t = e.target;
     if (t && t.closest && t.closest('.sync-chip, .acct')) return;
@@ -154,15 +153,13 @@
   function armGesture() {
     if (gestureArmed || gestureTried || signingOut || hasNative) return false;
     gestureArmed = true;
-    document.addEventListener('pointerup', onGesture, true);
-    document.addEventListener('keydown', onGesture, true);
+    document.addEventListener('click', onGesture, true);
     return true;
   }
   function disarmGesture() {
     if (!gestureArmed) return;
     gestureArmed = false;
-    document.removeEventListener('pointerup', onGesture, true);
-    document.removeEventListener('keydown', onGesture, true);
+    document.removeEventListener('click', onGesture, true);
   }
 
   function ensureChip() {

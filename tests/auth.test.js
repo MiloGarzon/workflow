@@ -284,3 +284,16 @@ test('reconnect abre la petición de Google de forma síncrona (dentro del gesto
     await p;
   } finally { b.done(); }
 });
+
+test('cerrar sesión mientras Google responde: el token nuevo no se instala ni se guarda', async () => {
+  const b = browser({ identity: ME });
+  try {
+    await b.A.restore();
+    const p = b.A.reconnect();
+    await b.A.signOut();
+    b.grant('tarde');
+    await assert.rejects(p, (e) => e instanceof b.Drive.AuthError);
+    assert.equal(b.kv['auth.token'], null);
+    assert.deepEqual(b.revoked, ['tarde']);
+  } finally { b.done(); }
+});
