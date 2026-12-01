@@ -42,7 +42,7 @@
           el('h1', {}, 'FilmFlow Workflow'),
           el('p', {}, 'Inicia sesión con tu cuenta @' + (cfg().DOMAIN || 'filmflowtv.com') + ' para continuar.'),
           btn, err,
-          el('p', { class: 'login-priv' }, 'Tus proyectos se guardan en tu propio Google Drive. Solo accedemos a los archivos que crea FilmFlow Workflow y a los que tú compartas con el equipo.')));
+          el('p', { class: 'login-priv' }, 'Tus documentos se guardan en tu Google Drive y se comparten en modo lectura con la administración de FilmFlow.')));
       document.body.append(screen);
     });
   }
@@ -59,16 +59,9 @@
     else btn.textContent = initials(id);
     const name = el('div', { class: 'an' }); name.textContent = id.name;
     const email = el('div', { class: 'ae' }); email.textContent = id.email;
-    const out = el('button', { class: 'tb-btn', type: 'button' }, 'Cerrar sesión');
-    const menu = el('div', { class: 'acct-menu', hidden: '' }, name, email, out);
+    const menu = el('div', { class: 'acct-menu', hidden: '' }, name, email);
     btn.onclick = (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; };
     document.addEventListener('click', (e) => { if (!menu.contains(e.target)) menu.hidden = true; });
-    out.onclick = async () => {
-      if (!confirm('Al cerrar sesión se borran los proyectos locales de este dispositivo. Los de Drive no se tocan. ¿Continuar?')) return;
-      await window.FFAuth.signOut();
-      try { await window.FFWeb.call('libWipe'); } catch (e) { }
-      location.reload();
-    };
     bar.append(el('div', { class: 'acct' }, btn, menu));
   }
 

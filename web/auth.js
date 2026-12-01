@@ -26,6 +26,7 @@
     let token = null;      // { value, exp }
     let client = null;
     let pending = null;    // { resolve, reject }
+    let inflight = null;   // promesa compartida de la petición de token en curso
     let extraScope = '';
 
     async function loadKvIdentity() {
@@ -58,7 +59,8 @@
 
     // Pide un token. `opts` se pasa a requestAccessToken (prompt, hint, scope...).
     function requestToken(opts) {
-      return new Promise((resolve, reject) => {
+      if (inflight) return inflight;
+      inflight = new Promise((resolve, reject) => {
         try {
           const c = gis();
           pending = { resolve, reject };
@@ -67,7 +69,8 @@
       }).then((r) => {
         token = { value: r.access_token, exp: Date.now() + (Number(r.expires_in || 3600) - 60) * 1000 };
         return r;
-      });
+      }).finally(() => { inflight = null; });
+      return inflight;
     }
 
     async function fetchUserinfo() {
@@ -140,9 +143,8 @@
 
     api.ensureScope = async function (scope) {
       try {
-        await requestToken({ scope: BASE_SCOPE + ' ' + scope, include_granted_scopes: true, prompt: '' });
-        return google.accounts.oauth2.hasGrantedAllScopes(
-          { access_token: token.value }, ...scope.split(' '));
+        const r = await requestToken({ scope: BASE_SCOPE + ' ' + scope, include_granted_scopes: true, prompt: '' });
+        return google.accounts.oauth2.hasGrantedAllScopes(r, ...scope.split(' '));
       } catch (e) { return false; }
     };
 
