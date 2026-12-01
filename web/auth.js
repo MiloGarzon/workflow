@@ -1,4 +1,4 @@
-// Login con Google (web): Google Identity Services + token en memoria.
+// Login con Google (web): Google Identity Services; el token de acceso (1 h) se guarda en el kv del dispositivo.
 // checkIdentity es puro y testeable en Node; el resto necesita navegador.
 (function () {
   const root = typeof window !== 'undefined' ? window : {};
@@ -29,12 +29,29 @@
     let pending = null;    // { resolve, reject }
     let inflight = null;   // promesa compartida de la petición de token en curso
     let needConsent = false; // la última respuesta no traía Drive: volver a mostrar la pantalla de permisos
+    let lastFail = null;     // por qué falló la última petición de token: 'token' | 'account' | 'drive'
 
     async function loadKvIdentity() {
       try { const s = await call('kvGet', { key: 'auth.identity' }); return s ? JSON.parse(s) : null; }
       catch (e) { return null; }
     }
     const saveIdentity = (id) => call('kvSet', { key: 'auth.identity', value: id ? JSON.stringify(id) : null });
+
+    // Token de acceso guardado por dispositivo: al recargar dentro de su hora no hace falta pedirle otro a Google.
+    const TOKEN_KEY = 'auth.token';
+    async function saveToken(t, email) {
+      try { await call('kvSet', { key: TOKEN_KEY, value: t ? JSON.stringify({ value: t.value, exp: t.exp, email }) : null }); }
+      catch (e) { }
+    }
+    async function loadToken(email) {
+      let t = null;
+      try { const s = await call('kvGet', { key: TOKEN_KEY }); t = s ? JSON.parse(s) : null; } catch (e) { t = null; }
+      const ok = t && typeof t.value === 'string' && t.value && Number(t.exp) > Date.now() &&
+        email && String(t.email || '').toLowerCase() === String(email).toLowerCase();
+      if (ok) return { value: t.value, exp: Number(t.exp) };
+      if (t) await saveToken(null);
+      return null;
+    }
 
     function gis() {
       // index.html solo carga GSI fuera de la app de Mac
@@ -93,26 +110,35 @@
       const want = identity && identity.email;
       if (!want) throw authError('Sin sesión');
       if (needConsent && opts.prompt !== 'none') opts = { ...opts, prompt: 'consent' };
-      const r = await requestToken(opts);
+      // requestToken llega a requestAccessToken sin esperar nada: el popup se abre dentro del gesto de quien llama
+      let r;
+      try { r = await requestToken(opts); } catch (e) { lastFail = 'token'; throw e; }
       const t = asToken(r);
       let info;
       try { info = await fetchUserinfo(t.value); }
-      catch (e) { if (e instanceof TypeError) throw e; throw authError(String((e && e.message) || e)); }
+      catch (e) { lastFail = 'token'; if (e instanceof TypeError) throw e; throw authError(String((e && e.message) || e)); }
       if (String((info && info.email) || '').toLowerCase() !== String(want).toLowerCase()) {
         revoke(t.value); // el token nuevo nunca se instala; el de la sesión sigue igual
+        lastFail = 'account';
         throw authError('Inicia sesión con ' + want);
       }
-      if (!hasDrive(r)) { needConsent = true; throw authError(NO_DRIVE); }
+      if (!hasDrive(r)) { needConsent = true; lastFail = 'drive'; throw authError(NO_DRIVE); }
       needConsent = false;
+      lastFail = null;
       token = t;
+      await saveToken(t, want);
       return r;
     }
 
     api.restore = async function () {
       identity = await loadKvIdentity();
+      token = await loadToken(identity && identity.email);
       return identity;
     };
     api.identity = () => identity;
+    // La sincronización se detuvo solo por falta de token válido: basta con pedirlo en el próximo gesto del usuario.
+    // (otra cuenta o sin permiso de Drive no: esos casos muestran el chip con su mensaje)
+    api.needsGesture = () => !!(identity && identity.email) && lastFail === 'token';
 
     api.signIn = async function () {
       const opts = { prompt: needConsent ? 'consent' : identity ? '' : 'select_account' };
@@ -129,9 +155,11 @@
         throw e;
       }
       needConsent = false;
+      lastFail = null;
       token = t;
       identity = id;
       await saveIdentity(id);
+      await saveToken(t, id.email);
       return id;
     };
 
@@ -148,7 +176,7 @@
 
     api.transport = async function (req) {
       const run = async (force) => {
-        if (force) token = null;
+        if (force) { token = null; await saveToken(null); }
         const t = await validToken();
         const res = await fetch(req.url, {
           method: req.method,
@@ -188,8 +216,9 @@
 
     api.signOut = async function () {
       const t = token && token.value;
-      token = null; identity = null; client = null;
+      token = null; identity = null; client = null; lastFail = null;
       if (t && window.google && google.accounts && google.accounts.oauth2.revoke) google.accounts.oauth2.revoke(t, () => { });
+      await saveToken(null);
       await saveIdentity(null);
     };
 
@@ -242,6 +271,7 @@
       api.ensureScope = async function (scope) {
         try { return !!(await nat('authAddScope', { scope })); } catch (e) { return false; }
       };
+      api.needsGesture = () => false;
       api.signOut = async function () {
         identity = null;
         await call('authSignOut').catch(() => { });

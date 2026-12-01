@@ -62,6 +62,7 @@
   async function signOut(btn) {
     if (btn.disabled) return;
     btn.disabled = true;
+    signingOut = true; disarmGesture();
     const app = window.FFApp;
     let wiped = false;
     try {
@@ -73,7 +74,7 @@
         try { n = await syncEngine.pending(); } catch (e) { n = 1; }
       }
       if (n > 0 && !confirm('Hay ' + n + ' cambios sin subir a Drive. Si cierras sesión se perderán. ¿Cerrar sesión igual?')) {
-        btn.disabled = false; return;
+        signingOut = false; btn.disabled = false; return;
       }
       if (app) { try { await app.flush(); } catch (e) { } app.lock(true); }
       if (syncEngine) await syncEngine.stop();
@@ -85,11 +86,11 @@
         if (app) app.lock(false);
         say('No se pudo borrar los datos locales; la sesión sigue abierta: ' + ((e && e.message) || e));
         if (syncEngine) syncEngine.start();
-        btn.disabled = false; return;
+        signingOut = false; btn.disabled = false; return;
       }
     } catch (e) {
       say('No se pudo cerrar sesión: ' + ((e && e.message) || e));
-      if (!wiped) { if (app) app.lock(false); btn.disabled = false; return; }
+      if (!wiped) { if (app) app.lock(false); signingOut = false; btn.disabled = false; return; }
     }
     if (wiped) {
       // biblioteca ya vacía: pase lo que pase, recargar para no dejar una sesión a medias
@@ -120,10 +121,49 @@
     syncing: 'Sincronizando…',
     offline: 'Sin conexión: los cambios se subirán al reconectar',
     auth: 'Reconectar con Google',
+    gesture: 'Toca para sincronizar',
   };
   const SYNC_ICON = { ok: '✓', syncing: '↻', offline: '⚠', auth: '⟳', error: '!' };
   let syncEngine = null;
   let chip = null;
+  let signingOut = false;
+
+  // Sin token válido tras recargar: Google solo abre su ventana dentro de un gesto del usuario.
+  // Se escucha UN gesto cualquiera (captura) y ahí mismo se pide el token; si falla queda el chip explícito.
+  let gestureArmed = false;
+  let gestureTried = false; // ya se intentó en este estado 'auth': no insistir con más popups
+  const MOD_KEYS = ['Escape', 'Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Fn', 'FnLock', 'AltGraph', 'Hyper', 'Super', 'OS', 'NumLock', 'ScrollLock'];
+  function onGesture(e) {
+    if (e.type === 'keydown' && (MOD_KEYS.includes(e.key) || e.isComposing)) return;
+    // el chip y el menú de cuenta tienen su propio clic (reconectar / cerrar sesión)
+    const t = e.target;
+    if (t && t.closest && t.closest('.sync-chip, .acct')) return;
+    disarmGesture();
+    if (signingOut || hasNative || !syncEngine) return;
+    gestureTried = true;
+    let p;
+    // síncrono, sin await antes: el popup de Google debe abrirse dentro de este gesto
+    try { p = window.FFAuth.reconnect(); } catch (err) { p = Promise.reject(err); }
+    p.then(() => { if (!signingOut) syncEngine.runOnce(); }, (err) => {
+      if (!chip || chip.dataset.state !== 'auth') return;
+      chip.querySelector('.sc-t').textContent = SYNC_TEXT.auth;
+      chip.setAttribute('aria-label', SYNC_TEXT.auth);
+      chip.title = 'No se pudo reconectar: ' + ((err && err.message) || err);
+    });
+  }
+  function armGesture() {
+    if (gestureArmed || gestureTried || signingOut || hasNative) return false;
+    gestureArmed = true;
+    document.addEventListener('pointerup', onGesture, true);
+    document.addEventListener('keydown', onGesture, true);
+    return true;
+  }
+  function disarmGesture() {
+    if (!gestureArmed) return;
+    gestureArmed = false;
+    document.removeEventListener('pointerup', onGesture, true);
+    document.removeEventListener('keydown', onGesture, true);
+  }
 
   function ensureChip() {
     if (chip && chip.isConnected) return chip;
@@ -134,8 +174,14 @@
       if (!syncEngine) return;
       if (chip.dataset.state === 'auth') {
         // dentro del gesto del clic: el popup de Google puede abrirse
+        disarmGesture(); gestureTried = true;
         try { await window.FFAuth.reconnect(); }
-        catch (e) { chip.title = 'No se pudo reconectar: ' + ((e && e.message) || e); return; }
+        catch (e) {
+          chip.querySelector('.sc-t').textContent = SYNC_TEXT.auth;
+          chip.setAttribute('aria-label', SYNC_TEXT.auth);
+          chip.title = 'No se pudo reconectar: ' + ((e && e.message) || e);
+          return;
+        }
       }
       syncEngine.runOnce();
     };
@@ -147,8 +193,14 @@
     const c = ensureChip();
     if (!c || !s) return;
     const state = s.state || 'idle';
+    if (state !== 'auth') { disarmGesture(); gestureTried = false; }
     if (state === 'idle') { c.hidden = true; return; }
-    const text = state === 'error' ? 'Error: ' + (s.detail || 'no se pudo sincronizar') : SYNC_TEXT[state];
+    let text = state === 'error' ? 'Error: ' + (s.detail || 'no se pudo sincronizar') : SYNC_TEXT[state];
+    if (state === 'auth') {
+      const renew = !hasNative && !signingOut && window.FFAuth.needsGesture && window.FFAuth.needsGesture();
+      if (renew && (gestureArmed || armGesture())) text = SYNC_TEXT.gesture;
+      else if (!renew) disarmGesture();
+    }
     c.hidden = false;
     c.dataset.state = state;
     c.querySelector('.sc-i').textContent = SYNC_ICON[state] || '';

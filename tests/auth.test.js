@@ -25,13 +25,13 @@ async function until(fn) { for (let i = 0; i < 50 && !fn(); i++) await tick(); a
 function browser({ identity, userEmail = 'a@filmflowtv.com' } = {}) {
   const env = { requests: [], revoked: [], kv: {}, userEmail, fetched: [] };
   if (identity) env.kv['auth.identity'] = JSON.stringify(identity);
-  let cb;
+  let cb, ecb;
   global.window = {
     FFConfig: { DOMAIN: D, WEB_CLIENT_ID: 'x' },
     FFDrive: require('../web/drive.js'),
     FFWeb: { call: async (cmd, d) => cmd === 'kvGet' ? (env.kv[d.key] || null) : cmd === 'kvSet' ? (env.kv[d.key] = d.value) : null },
     google: { accounts: { oauth2: {
-      initTokenClient: (o) => { cb = o.callback; return { requestAccessToken: (opts) => { env.requests.push(opts || {}); } }; },
+      initTokenClient: (o) => { cb = o.callback; ecb = o.error_callback; return { requestAccessToken: (opts) => { env.requests.push(opts || {}); } }; },
       hasGrantedAllScopes: (r, ...sc) => sc.every((x) => String(r.scope || '').split(' ').includes(x)),
       revoke: (t) => { env.revoked.push(t); },
     } } },
@@ -47,6 +47,7 @@ function browser({ identity, userEmail = 'a@filmflowtv.com' } = {}) {
     if (env.status401) { env.status401--; return { status: 401, text: async () => '', headers: { get: () => null } }; }
     return { status: 200, text: async () => 'ok', headers: { get: () => null } };
   };
+  env.fail = (type = 'popup_failed_to_open') => ecb({ type });
   env.grant = (token, scope = 'openid email profile ' + DRIVE) => cb({ access_token: token, expires_in: 3600, scope });
   delete require.cache[require.resolve('../web/auth.js')];
   env.A = require('../web/auth.js');
@@ -158,5 +159,128 @@ test('reconnect sin la casilla de Drive: AuthError y el siguiente intento pide c
     assert.equal(b.requests[1].prompt, 'consent');
     b.grant('ok');
     assert.equal(await p2, true);
+  } finally { b.done(); }
+});
+
+// ===== token guardado por dispositivo (auth.token) =====
+const stored = (b) => (b.kv['auth.token'] ? JSON.parse(b.kv['auth.token']) : null);
+
+test('signIn guarda el token con su vencimiento y la cuenta', async () => {
+  const b = browser();
+  try {
+    await b.A.restore();
+    const p = b.A.signIn();
+    b.grant('t1');
+    await p;
+    const s = stored(b);
+    assert.equal(s.value, 't1');
+    assert.equal(s.email, 'a@filmflowtv.com');
+    assert.ok(s.exp > Date.now() + 50 * 60 * 1000);
+  } finally { b.done(); }
+});
+
+test('reconnect guarda el token nuevo', async () => {
+  const b = browser({ identity: ME });
+  try {
+    await b.A.restore();
+    const p = b.A.reconnect();
+    b.grant('t2');
+    await p;
+    assert.equal(stored(b).value, 't2');
+    assert.equal(b.A.needsGesture(), false);
+  } finally { b.done(); }
+});
+
+test('restore instala un token guardado vigente: Drive no le pide nada a Google', async () => {
+  const b = browser({ identity: ME });
+  b.kv['auth.token'] = JSON.stringify({ value: 'guardado', exp: Date.now() + 30 * 60 * 1000, email: 'A@FilmFlowTV.com' });
+  try {
+    await b.A.restore();
+    const r = await b.A.transport({ method: 'GET', url: 'https://x/files' });
+    assert.equal(r.status, 200);
+    assert.equal(b.requests.length, 0);
+    assert.equal(b.fetched.at(-1).auth, 'Bearer guardado');
+  } finally { b.done(); }
+});
+
+for (const [name, tok] of [
+  ['vencido', { value: 'viejo', exp: Date.now() - 1000, email: 'a@filmflowtv.com' }],
+  ['de otra cuenta', { value: 'ajeno', exp: Date.now() + 30 * 60 * 1000, email: 'b@filmflowtv.com' }],
+]) {
+  test('restore descarta un token guardado ' + name, async () => {
+    const b = browser({ identity: ME });
+    b.kv['auth.token'] = JSON.stringify(tok);
+    try {
+      await b.A.restore();
+      assert.equal(b.kv['auth.token'], null);
+      const t = b.A.transport({ method: 'GET', url: 'https://x/files' });
+      await until(() => b.requests.length === 1);
+      assert.equal(b.requests[0].prompt, 'none');
+      b.grant('nuevo');
+      await t;
+      assert.equal(b.fetched.at(-1).auth, 'Bearer nuevo');
+      assert.ok(!b.fetched.some((f) => f.auth === 'Bearer ' + tok.value));
+    } finally { b.done(); }
+  });
+}
+
+test('restore sin sesión descarta el token guardado', async () => {
+  const b = browser();
+  b.kv['auth.token'] = JSON.stringify({ value: 'x', exp: Date.now() + 60000, email: 'a@filmflowtv.com' });
+  try {
+    assert.equal(await b.A.restore(), null);
+    assert.equal(b.kv['auth.token'], null);
+  } finally { b.done(); }
+});
+
+test('signOut borra el token guardado', async () => {
+  const b = browser({ identity: ME });
+  b.kv['auth.token'] = JSON.stringify({ value: 'guardado', exp: Date.now() + 30 * 60 * 1000, email: 'a@filmflowtv.com' });
+  try {
+    await b.A.restore();
+    await b.A.signOut();
+    assert.equal(b.kv['auth.token'], null);
+    assert.equal(b.kv['auth.identity'], null);
+    assert.deepEqual(b.revoked, ['guardado']);
+  } finally { b.done(); }
+});
+
+test('un 401 forzado borra el token guardado antes de pedir otro', async () => {
+  const b = browser({ identity: ME });
+  b.kv['auth.token'] = JSON.stringify({ value: 'guardado', exp: Date.now() + 30 * 60 * 1000, email: 'a@filmflowtv.com' });
+  try {
+    await b.A.restore();
+    b.status401 = 1;
+    const t = b.A.transport({ method: 'GET', url: 'https://x/files' });
+    await until(() => b.requests.length === 1);
+    assert.equal(b.kv['auth.token'], null);
+    // la renovación silenciosa falla (popup bloqueado): AuthError, sin token guardado, y basta un gesto
+    b.fail();
+    await assert.rejects(t, (e) => e instanceof b.Drive.AuthError);
+    assert.equal(b.kv['auth.token'], null);
+    assert.equal(b.A.needsGesture(), true);
+  } finally { b.done(); }
+});
+
+test('otra cuenta no se resuelve con un gesto: needsGesture es false y el token guardado no cambia', async () => {
+  const b = browser({ identity: ME, userEmail: 'otro@filmflowtv.com' });
+  try {
+    await b.A.restore();
+    const p = b.A.reconnect();
+    b.grant('ajeno');
+    await assert.rejects(p, /Inicia sesión con/);
+    assert.equal(b.A.needsGesture(), false);
+    assert.equal(b.kv['auth.token'], undefined);
+  } finally { b.done(); }
+});
+
+test('reconnect abre la petición de Google de forma síncrona (dentro del gesto)', async () => {
+  const b = browser({ identity: ME });
+  try {
+    await b.A.restore();
+    const p = b.A.reconnect();
+    assert.equal(b.requests.length, 1); // sin ningún await de por medio
+    b.grant('t');
+    await p;
   } finally { b.done(); }
 });
