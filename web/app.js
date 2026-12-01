@@ -102,9 +102,10 @@
   let saving = null;
   let me = null; // identidad con sesión iniciada
   let sync = null; // motor de sincronización con Drive (solo con sesión iniciada)
+  let locked = false; // cierre de sesión en curso: nada vuelve a escribir en la biblioteca
   async function saveToLibrary() {
     clearTimeout(saveTimer);
-    if (!P() || state.readOnly) return;
+    if (locked || !P() || state.readOnly) return;
     if (saving) await saving;
     const p = P();
     if (state.dirty || !p.updatedAt) p.updatedAt = new Date().toISOString();
@@ -1275,7 +1276,12 @@
     if (secById(sel)) select(sel);
     toast('Proyecto actualizado con cambios de otro dispositivo');
   };
-  window.addEventListener('beforeunload', () => { if (state.dirty) saveToLibrary(); });
+  window.addEventListener('beforeunload', () => { if (!locked && state.dirty) saveToLibrary(); });
+  // Gancho para el cierre de sesión (account.js): vaciar el guardado pendiente y bloquear nuevos guardados.
+  window.FFApp = {
+    flush: async () => { clearTimeout(saveTimer); if (saving) await saving; if (state.dirty) await saveToLibrary(); },
+    lock: (on) => { locked = !!on; if (locked) { clearTimeout(saveTimer); clearTimeout(renderTimer); state.dirty = false; } },
+  };
 
   // ================= wire up =================
   if (isWeb) document.body.classList.add('is-web');

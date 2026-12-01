@@ -394,7 +394,7 @@ test('stop() halts kick/runOnce and waits for the running cycle; start() resumes
   await t.sync.stop();
   assert.equal(t.last().state, 'ok'); // the in-flight cycle finished before stop resolved
   const ups = drive.calls.uploadDoc.length;
-  nat.lib.set('b', { id: 'b', name: 'B', modified: '2' });
+  await nat.native('libSave', { id: 'b', json: JSON.stringify(doc('b', 'B', '2')), meta: JSON.stringify({ id: 'b', name: 'B', modified: '2' }) });
   t.sync.kick(0);
   await t.sync.runOnce();
   await new Promise((r) => setTimeout(r, 30));
@@ -402,5 +402,7 @@ test('stop() halts kick/runOnce and waits for the running cycle; start() resumes
   await p;
   t.sync.start();
   await t.sync.runOnce();
-  assert.ok(drive.calls.uploadDoc.length >= ups);
+  assert.equal(drive.calls.uploadDoc.length, ups + 1);
+  await t.sync.runOnce();
+  assert.equal(drive.calls.uploadDoc.length, ups + 1);
 });

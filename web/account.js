@@ -62,7 +62,11 @@
   async function signOut(btn) {
     if (btn.disabled) return;
     btn.disabled = true;
+    const app = window.FFApp;
+    let wiped = false;
     try {
+      // el trabajo en pantalla aún sin guardar entra a la biblioteca antes de contar lo pendiente
+      if (app) { try { await app.flush(); } catch (e) { } }
       let n = 0;
       if (syncEngine) {
         try { await syncEngine.runOnce(); } catch (e) { /* sin conexión o sin sesión: se cuenta lo pendiente igual */ }
@@ -71,20 +75,26 @@
       if (n > 0 && !confirm('Hay ' + n + ' cambios sin subir a Drive. Si cierras sesión se perderán. ¿Cerrar sesión igual?')) {
         btn.disabled = false; return;
       }
+      if (app) { try { await app.flush(); } catch (e) { } app.lock(true); }
       if (syncEngine) await syncEngine.stop();
       try {
         if (hasNative) await window.webkit.messageHandlers.native.postMessage({ cmd: 'libWipe' });
         else await window.FFWeb.call('libWipe', {});
+        wiped = true;
       } catch (e) {
+        if (app) app.lock(false);
         say('No se pudo borrar los datos locales; la sesión sigue abierta: ' + ((e && e.message) || e));
         if (syncEngine) syncEngine.start();
         btn.disabled = false; return;
       }
-      await window.FFAuth.signOut();
-      location.reload();
     } catch (e) {
       say('No se pudo cerrar sesión: ' + ((e && e.message) || e));
-      btn.disabled = false;
+      if (!wiped) { if (app) app.lock(false); btn.disabled = false; return; }
+    }
+    if (wiped) {
+      // biblioteca ya vacía: pase lo que pase, recargar para no dejar una sesión a medias
+      try { await window.FFAuth.signOut(); } catch (e) { }
+      location.reload();
     }
   }
 
