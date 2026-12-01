@@ -107,6 +107,7 @@
     clearTimeout(saveTimer);
     if (locked || !P() || state.readOnly) return;
     if (saving) await saving;
+    if (locked) return; // el cierre de sesión empezó mientras esperábamos
     const p = P();
     if (state.dirty || !p.updatedAt) p.updatedAt = new Date().toISOString();
     saving = native('libSave', { id: p.id, json: JSON.stringify(p), meta: projectMeta(p) }).catch(e => { toast('No se pudo guardar: ' + e); }).finally(() => { saving = null; });
@@ -901,7 +902,8 @@
   async function openLastOwn() {
     let list = [];
     try { list = await native('libList') || []; } catch (e) { }
-    if (!list.length) { loadProject(await newFromBase()); await saveToLibrary(); return; }
+    // biblioteca vacía: proyecto nuevo en pantalla, sin guardar (se guarda con la primera edición)
+    if (!list.length) { loadProject(await newFromBase()); return; }
     let last = null;
     try { last = await native('libLast'); } catch (e) { }
     const id = list.some(m => m.id === last) ? last : [...list].sort((a, b) => String(b.modified).localeCompare(String(a.modified)))[0].id;
@@ -1130,7 +1132,7 @@
               await native('libDelete', { id: m.id });
               if (sync) sync.noteDeleted(m.id);
               list = list.filter(x => x.id !== m.id); draw();
-              if (cur) { const next = [...list].sort((a, b) => String(b.modified).localeCompare(String(a.modified)))[0]; if (next) await openFromLibrary(next.id); else { loadProject(await newFromBase()); await saveToLibrary(); } }
+              if (cur) { const next = [...list].sort((a, b) => String(b.modified).localeCompare(String(a.modified)))[0]; if (next) await openFromLibrary(next.id); else loadProject(await newFromBase()); }
             } }, 'Eliminar'))));
     }
 
@@ -1352,11 +1354,11 @@
     let list = [];
     try { list = await native('libList') || []; } catch (e) { }
     if (!list.length) {
-      // first run with the library: bring over the previous autosave
+      // first run with the library: bring over the previous autosave (datos reales: se guardan)
       let p = null;
       try { const a = await native('loadAutosave'); p = a ? JSON.parse(a) : null; } catch (e) { }
-      loadProject(p || await newFromBase());
-      await saveToLibrary();
+      if (p) { loadProject(p); await saveToLibrary(); }
+      else loadProject(await newFromBase()); // en blanco: no se guarda ni se sube hasta la primera edición
     } else await openLastOwn();
     if (who) startSync(who);
   })();
