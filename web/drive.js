@@ -123,7 +123,7 @@
 
     async function listTeam() {
       const folders = await listAll(
-        "sharedWithMe and name='" + TEAM_FOLDER + "' and mimeType='" + FOLDER_MIME + "'",
+        "sharedWithMe and name='" + TEAM_FOLDER + "' and mimeType='" + FOLDER_MIME + "' and trashed=false",
         'nextPageToken,files(id,owners(displayName,emailAddress))');
       const team = [];
       for (const f of folders) {

@@ -1,11 +1,11 @@
 // Service worker: abre el app shell sin conexión.
-const CACHE = 'ff-v19';
+const CACHE = 'ff-v20';
 const SHELL = [
   './', 'index.html', 'manifest.json', 'brand-icon.png', 'apple-touch-icon.png',
-  'doc.css?v=19', 'app.css?v=19',
-  'config.js?v=19', 'sync-plan.js?v=19', 'drive.js?v=19', 'auth.js?v=19',
-  'sync.js?v=19', 'account.js?v=19', 'cameras.js?v=19', 'defaults.js?v=19',
-  'web.js?v=19', 'renderer.js?v=19', 'app.js?v=19'
+  'doc.css?v=20', 'app.css?v=20',
+  'config.js?v=20', 'sync-plan.js?v=20', 'drive.js?v=20', 'auth.js?v=20',
+  'sync.js?v=20', 'team.js?v=20', 'account.js?v=20', 'cameras.js?v=20', 'defaults.js?v=20',
+  'web.js?v=20', 'renderer.js?v=20', 'app.js?v=20'
 ];
 
 self.addEventListener('install', (event) => {

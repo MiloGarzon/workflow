@@ -88,6 +88,7 @@
 
   let renderTimer, saveTimer;
   function changed(structural) {
+    if (state.readOnly) return; // documento del equipo: nunca se modifica ni se guarda
     state.dirty = true;
     updateFileLabel();
     if (structural) renderSidebar();
@@ -99,10 +100,11 @@
     return JSON.stringify({ id: p.id, name: p.name || 'Sin nombre', code: p.code || '', client: p.client || '', version: p.version || '', docTitle: p.docTitle || '', date: p.date || '', theme: p.theme || 'dark', accent: p.accent || '#37A14F', sections: p.sections.length, active: p.sections.filter(x => !x.hidden).length, modified: p.updatedAt || new Date().toISOString() });
   }
   let saving = null;
+  let me = null; // identidad con sesión iniciada
   let sync = null; // motor de sincronización con Drive (solo con sesión iniciada)
   async function saveToLibrary() {
     clearTimeout(saveTimer);
-    if (!P()) return;
+    if (!P() || state.readOnly) return;
     if (saving) await saving;
     const p = P();
     if (state.dirty || !p.updatedAt) p.updatedAt = new Date().toISOString();
@@ -114,6 +116,7 @@
 
   function updateFileLabel() {
     const name = P()?.name || 'Proyecto';
+    if (state.readOnly) { $('#fileName').textContent = `${name} · solo lectura`; return; }
     $('#fileName').textContent = state.dirty ? `${name} · guardando…` : `${name} · guardado`;
   }
 
@@ -356,7 +359,7 @@
     $('#secCount').textContent = P().sections.length;
     P().sections.forEach((s, i) => {
       const preset = PRESETS.find(p => p.make && s.kind !== 'content' && p.key === s.kind);
-      const row = h('div', { class: `sec-row ${state.sel === s.id ? 'sel' : ''} ${s.hidden ? 'hid' : ''}`, draggable: 'true' },
+      const row = h('div', { class: `sec-row ${state.sel === s.id ? 'sel' : ''} ${s.hidden ? 'hid' : ''}`, draggable: state.readOnly ? false : 'true' },
         h('span', { class: 'n' }, nums[s.id] ? String(nums[s.id]).padStart(2, '0') : ''),
         h('span', { class: 'k' }, KIND_ICON[s.kind] || '¶'),
         h('span', { class: 't' }, s.kind === 'cover' ? 'Portada' : (s.title || 'Sin título')),
@@ -369,6 +372,7 @@
       row.addEventListener('dragleave', () => row.classList.remove('drag-over'));
       row.addEventListener('drop', e => {
         e.preventDefault(); row.classList.remove('drag-over');
+        if (state.readOnly) return;
         const from = Number(e.dataTransfer.getData('text/plain'));
         if (isNaN(from) || from === i) return;
         const [m] = P().sections.splice(from, 1);
@@ -382,6 +386,7 @@
   function sectionSwitch(s, big) {
     const c = h('input', { type: 'checkbox' });
     c.checked = !s.hidden;
+    c.disabled = !!state.readOnly;
     c.onchange = () => { s.hidden = !c.checked; changed(true); if (state.sel === s.id) renderEditor(); };
     const l = h('label', { class: `sw ${big ? 'big' : ''}`, title: s.hidden ? 'Apagada: no sale en el PDF' : 'Encendida: sale en el PDF', onclick: e => e.stopPropagation() }, c, h('span'));
     return l;
@@ -452,7 +457,7 @@
     ed.append(h('div', { class: 'panel' }, h('div', { class: 'panel-t' }, 'Plantilla base'),
       h('div', { class: 'hint', style: 'margin-bottom:10px' }, '“Nuevo proyecto” parte de la plantilla base. Guarda este proyecto como base para que tus próximos workflows empiecen con estas secciones, textos y estilo.'),
       h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
-        h('button', { class: 'icon-btn', onclick: async () => { if (sync) await sync.baseSaved(); await native('saveBaseTemplate', { json: JSON.stringify(P()) }); toast('Plantilla base actualizada'); } }, 'Guardar como plantilla base'),
+        h('button', { class: 'icon-btn', onclick: async () => { if (state.readOnly) { toast('Documento de solo lectura: duplícalo en tus proyectos para usarlo como plantilla base'); return; } if (sync) await sync.baseSaved(); await native('saveBaseTemplate', { json: JSON.stringify(P()) }); toast('Plantilla base actualizada'); } }, 'Guardar como plantilla base'),
         h('button', { class: 'icon-btn', onclick: async () => { if (confirm('¿Restaurar la plantilla base original de FilmFlow?')) { await native('resetBaseTemplate'); if (sync) sync.baseReset(); toast('Plantilla original restaurada'); } } }, 'Restaurar original'))
     ));
   }
@@ -800,6 +805,7 @@
     if (state.sel === 'project') renderProjectEditor(ed);
     else { const s = secById(state.sel); if (s) renderSectionEditor(ed, s); else { state.sel = 'project'; renderProjectEditor(ed); } }
     if (keepScroll) ed.scrollTop = st; else ed.scrollTop = 0;
+    if (state.readOnly) [...ed.children].slice(1).forEach(c => { c.inert = true; }); // solo lectura: sin edición (queda la navegación)
   }
 
   // phone / iPad: previous–next sheet and a shortcut to the preview
@@ -869,13 +875,50 @@
   function syncTheme() {
     document.querySelectorAll('#themeSeg button').forEach(b => b.classList.toggle('on', b.dataset.theme === (P().theme || 'dark')));
   }
-  function loadProject(p) {
+  // opts.readOnly: documento del equipo (owner = { name, email }); no se guarda, no entra a la biblioteca
+  function loadProject(p, opts = {}) {
+    clearTimeout(saveTimer);
+    state.readOnly = opts.readOnly ? { owner: opts.owner || {} } : null;
+    document.body.classList.toggle('readonly', !!state.readOnly);
     state.project = normalize(p);
     state.dirty = false;
     state.sel = 'project';
     state.collapsed.clear();
     syncTheme(); renderSidebar(); renderEditor(); updateFileLabel(); setTitle();
-    renderPreview();
+    renderPreview(); renderRoBanner();
+  }
+  function renderRoBanner() {
+    document.querySelectorAll('.ro-banner').forEach(e => e.remove());
+    if (!state.readOnly) return;
+    const o = state.readOnly.owner;
+    document.body.append(h('div', { class: 'ro-banner' },
+      h('span', {}, `Documento de ${o.name || o.email || 'otra persona'} · solo lectura`),
+      h('button', { class: 'tb-btn primary', onclick: duplicateReadOnly }, 'Duplicar en mis proyectos'),
+      h('button', { class: 'tb-btn', onclick: closeReadOnly }, 'Cerrar')));
+  }
+  // abre el último proyecto propio (o uno nuevo si no hay ninguno)
+  async function openLastOwn() {
+    let list = [];
+    try { list = await native('libList') || []; } catch (e) { }
+    if (!list.length) { loadProject(await newFromBase()); await saveToLibrary(); return; }
+    let last = null;
+    try { last = await native('libLast'); } catch (e) { }
+    const id = list.some(m => m.id === last) ? last : [...list].sort((a, b) => String(b.modified).localeCompare(String(a.modified)))[0].id;
+    if (!(await openFromLibrary(id))) loadProject(await newFromBase());
+  }
+  async function closeReadOnly() { if (state.readOnly) await openLastOwn(); }
+  async function duplicateReadOnly() {
+    if (!state.readOnly) return;
+    try {
+      const c = JSON.parse(JSON.stringify(P()));
+      c.id = uid() + uid();
+      c.updatedAt = new Date().toISOString();
+      await native('libSave', { id: c.id, json: JSON.stringify(c), meta: projectMeta(c) });
+      loadProject(c);
+      native('libSetLast', { id: c.id });
+      if (sync) sync.kick(5000);
+      toast('Copia guardada en Mis proyectos');
+    } catch (e) { toast('No se pudo duplicar: ' + e); }
   }
   async function openFromLibrary(id) {
     if (state.dirty) await saveToLibrary();
@@ -918,6 +961,7 @@
 
   // mode 'replace' swaps `target` for a copy; mode 'add' inserts the copy after the selected section
   async function pickSheetFrom(mode, target) {
+    if (state.readOnly) { toast('Documento de solo lectura: duplícalo en tus proyectos para editarlo'); return; }
     const replace = mode === 'replace';
     const ov = h('div', { class: 'lib-ov' });
     const close = () => { ov.remove(); document.removeEventListener('keydown', onKey); };
@@ -1013,6 +1057,23 @@
       .sort((a, b) => b.modified.localeCompare(a.modified));
   }
 
+  const isAdmin = () => !!(me && me.email && window.FFConfig && String(me.email).toLowerCase() === String(FFConfig.ADMIN_EMAIL || '').toLowerCase());
+  async function openTeam() {
+    if (!isAdmin() || !window.FFTeam || !window.FFDrive || !window.FFAuth) return;
+    let ok = false;
+    try { ok = await FFAuth.ensureScope('https://www.googleapis.com/auth/drive.readonly'); } catch (e) { ok = false; }
+    if (!ok) { toast('Sin el permiso de lectura de Drive no se puede ver al equipo.'); return; }
+    document.querySelector('.lib-ov:not(.team-ov)')?.remove();
+    FFTeam.open({
+      drive: FFDrive.create(FFAuth.transport),
+      notify: m => toast(m),
+      onOpen: (json, owner) => {
+        let p; try { p = JSON.parse(json); } catch (e) { toast('El documento no es válido.'); return; }
+        loadProject(p, { readOnly: true, owner });
+      },
+    });
+  }
+
   async function openLibrary() {
     if (state.dirty) await saveToLibrary();
     const ov = h('div', { class: 'lib-ov' });
@@ -1029,7 +1090,7 @@
     const docName = m => (m.docTitle || '').trim() || 'Workflow';
 
     function card(m) {
-      const cur = P() && P().id === m.id;
+      const cur = P() && !state.readOnly && P().id === m.id;
       return h('div', { class: `lib-card ${cur ? 'cur' : ''}` },
         h('div', { class: `lib-cover ${m.theme === 'light' ? 'light' : 'dark'}`, style: `--acc:${m.accent}`, onclick: async () => { if (await openFromLibrary(m.id)) close(); } },
           h('div', { class: 'lc-ver' }, m.version || 'Sin versión'),
@@ -1049,14 +1110,14 @@
               c.date = new Date().toISOString().slice(0, 10);
               c.updatedAt = new Date().toISOString();
               await native('libSave', { id: c.id, json: JSON.stringify(c), meta: projectMeta(c) });
-              if (P()) await native('libSave', { id: P().id, json: JSON.stringify(P()), meta: projectMeta(P()) });
+              if (P() && !state.readOnly) await native('libSave', { id: P().id, json: JSON.stringify(P()), meta: projectMeta(P()) });
               await reload(); toast(`Versión ${c.version} creada`);
             } }, 'Nueva versión'),
             h('button', { class: 'icon-btn', title: 'Crear una copia como proyecto aparte', onclick: async () => {
               const json = await native('libLoad', { id: m.id }); if (!json) return;
               const c = JSON.parse(json); c.id = uid() + uid(); c.name = (c.name || 'Proyecto') + ' (copia)'; c.updatedAt = new Date().toISOString();
               await native('libSave', { id: c.id, json: JSON.stringify(c), meta: projectMeta(c) });
-              if (P()) await native('libSave', { id: P().id, json: JSON.stringify(P()), meta: projectMeta(P()) });
+              if (P() && !state.readOnly) await native('libSave', { id: P().id, json: JSON.stringify(P()), meta: projectMeta(P()) });
               await reload(); toast('Copia creada');
             } }, 'Duplicar'),
             h('button', { class: 'icon-btn', title: 'Guardar una copia como archivo .ffworkflow', onclick: async () => {
@@ -1073,7 +1134,7 @@
     }
 
     function folder(g, kind, sub, onOpen) {
-      const hasCur = P() && g.items.some(m => m.id === P().id);
+      const hasCur = P() && !state.readOnly && g.items.some(m => m.id === P().id);
       return h('div', { class: `lib-folder ${kind} ${hasCur ? 'cur' : ''}`, onclick: onOpen },
         h('div', { class: 'lf-ic' }, h('i'), h('b', {}, g.items.length)),
         h('div', { class: 'lf-t' }, g.label, hasCur ? h('span', { class: 'li-cur' }, 'Abierto') : null),
@@ -1137,6 +1198,7 @@
       h('div', { class: 'lib-h' }, h('div', {}, h('h2', {}, 'Mis proyectos'), h('div', { class: 'hint' }, isWeb ? 'Se guardan en este dispositivo y se sincronizan con tu Google Drive (carpeta FilmFlow Workflow).' : 'Organizados por productora › proyecto › documento. Se ordenan solos según los datos de cada proyecto (Productora, Nombre, Tipo de documento y Versión).')),
         h('button', { class: 'icon-btn', onclick: close, title: 'Cerrar' }, '✕')),
       h('div', { class: 'lib-bar' }, search,
+        isAdmin() ? h('button', { class: 'tb-btn', title: 'Documentos de tu equipo (solo lectura)', onclick: openTeam }, h('span', {}, '☰'), 'Equipo') : null,
         h('button', { class: 'tb-btn', onclick: async () => { close(); await commands.open(); } }, h('span', {}, '⇪'), 'Importar archivo…'),
         h('button', { class: 'tb-btn primary', onclick: async () => { close(); await commands.new(); } }, h('span', {}, '＋'), 'Nuevo proyecto')),
       crumbs,
@@ -1181,6 +1243,7 @@
       if (r) await importJSON(r.json);
     },
     async save() {
+      if (state.readOnly) { toast('Documento de solo lectura: duplícalo en tus proyectos para guardarlo'); return; }
       await saveToLibrary();
       toast('Guardado en Mis proyectos');
     },
@@ -1204,7 +1267,7 @@
   window.loadProjectFromNative = (json) => importJSON(json);
   // llegó una versión más nueva del proyecto (sincronización)
   window.onExternalUpdate = async (id) => {
-    if (!P() || P().id !== id || state.dirty) return;
+    if (!P() || state.readOnly || P().id !== id || state.dirty) return;
     const json = await native('libLoad', { id });
     if (!json) return;
     const sel = state.sel;
@@ -1223,7 +1286,7 @@
       native, drive: FFDrive.create(FFAuth.transport),
       identity: who.email, adminEmail: FFConfig.ADMIN_EMAIL, folderName: FFConfig.FOLDER,
       nameOf: syncName, metaOf: projectMeta, uid: () => uid() + uid(),
-      editing: () => ({ id: P() && P().id, dirty: state.dirty }),
+      editing: () => ({ id: P() && !state.readOnly ? P().id : null, dirty: state.dirty }),
       onStatus: s => window.FFAccount && FFAccount.setSyncState(s),
       onRemoteUpdate: id => window.onExternalUpdate(id),
     });
@@ -1231,7 +1294,7 @@
     sync.start();
   }
   document.querySelectorAll('[data-cmd]').forEach(b => b.onclick = () => commands[b.dataset.cmd]());
-  document.querySelectorAll('#themeSeg button').forEach(b => b.onclick = () => { P().theme = b.dataset.theme; syncTheme(); if (state.sel === 'project') renderEditor(); changed(); });
+  document.querySelectorAll('#themeSeg button').forEach(b => b.onclick = () => { if (state.readOnly) return; P().theme = b.dataset.theme; syncTheme(); if (state.sel === 'project') renderEditor(); changed(); });
   $('#projItem').onclick = () => select('project');
   document.querySelectorAll('#tabbar button').forEach(b => b.onclick = () => setPane(b.dataset.pane));
   setPane('editor');
@@ -1277,6 +1340,7 @@
   (async () => {
     // login with Google (web: Google Identity Services; Mac: native sheet)
     const who = window.FFAccount ? await window.FFAccount.gate() : null;
+    me = who;
     if (who) await migrateFromICloud(); // antes de leer la biblioteca; lo importado sube a Drive en la primera sincronización
     let list = [];
     try { list = await native('libList') || []; } catch (e) { }
@@ -1286,12 +1350,7 @@
       try { const a = await native('loadAutosave'); p = a ? JSON.parse(a) : null; } catch (e) { }
       loadProject(p || await newFromBase());
       await saveToLibrary();
-    } else {
-      let last = null;
-      try { last = await native('libLast'); } catch (e) { }
-      const id = list.some(m => m.id === last) ? last : list.sort((a, b) => String(b.modified).localeCompare(String(a.modified)))[0].id;
-      if (!(await openFromLibrary(id))) loadProject(await newFromBase());
-    }
+    } else await openLastOwn();
     if (who) startSync(who);
   })();
 })();

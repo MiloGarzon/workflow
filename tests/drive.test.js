@@ -130,6 +130,6 @@ test('listTeam: shared folders with owner and docs', async () => {
   assert.deepEqual(team[0].owner, { name: 'Ana', email: 'ana@x.com' });
   assert.equal(team[0].folderId, 'F1');
   assert.equal(team[0].docs[0].driveId, 'd1');
-  assert.ok(calls[0].url.includes(encodeURIComponent("sharedWithMe and name='FilmFlow Workflow' and mimeType='application/vnd.google-apps.folder'")));
+  assert.ok(calls[0].url.includes(encodeURIComponent("sharedWithMe and name='FilmFlow Workflow' and mimeType='application/vnd.google-apps.folder' and trashed=false")));
   assert.ok(calls[0].url.includes('owners'));
 });
