@@ -35,21 +35,30 @@
   const fmt = (n, d = 2) => { const v = Number(n) || 0; return (Math.round(v * 10 ** d) / 10 ** d).toLocaleString('es-CO', { maximumFractionDigits: d }); };
 
   const srcCache = new Map();
+  // Solo imágenes embebidas (data:image/…), blob: o rutas relativas; todo sale escapado para ir dentro de src="…".
+  // Los documentos del equipo son de otras personas: nada de esquemas (javascript:, http:…) ni "//host".
   function imgSrc(s) {
-    if (!s || !s.startsWith('data:')) return s || '';
-    let u = srcCache.get(s);
-    if (u) return u;
-    try {
-      const i = s.indexOf(',');
-      const mime = s.slice(5, i).split(';')[0];
-      const bin = atob(s.slice(i + 1));
-      const arr = new Uint8Array(bin.length);
-      for (let k = 0; k < bin.length; k++) arr[k] = bin.charCodeAt(k);
-      u = URL.createObjectURL(new Blob([arr], { type: mime }));
-    } catch (e) { u = s; }
-    if (srcCache.size > 80) { const [k0, u0] = srcCache.entries().next().value; srcCache.delete(k0); if (u0.startsWith('blob:')) URL.revokeObjectURL(u0); }
-    srcCache.set(s, u);
-    return u;
+    if (typeof s !== 'string' || !s) return '';
+    const t = s.replace(/[\x00-\x20]/g, '');
+    if (/^data:/i.test(t)) {
+      if (!/^data:image\/[a-z0-9.+-]+[;,]/i.test(t)) return '';
+      let u = srcCache.get(s);
+      if (u) return esc(u);
+      try {
+        const i = s.indexOf(',');
+        const mime = s.slice(5, i).split(';')[0].trim();
+        const bin = atob(s.slice(i + 1));
+        const arr = new Uint8Array(bin.length);
+        for (let k = 0; k < bin.length; k++) arr[k] = bin.charCodeAt(k);
+        u = URL.createObjectURL(new Blob([arr], { type: mime }));
+      } catch (e) { return ''; }
+      if (srcCache.size > 80) { const [k0, u0] = srcCache.entries().next().value; srcCache.delete(k0); if (u0.startsWith('blob:')) URL.revokeObjectURL(u0); }
+      srcCache.set(s, u);
+      return esc(u);
+    }
+    if (/^blob:/i.test(t)) return esc(s);
+    if (/^[a-z][a-z0-9+.-]*:/i.test(t) || /^[\\/]{2}/.test(t)) return '';
+    return esc(s);
   }
 
   function pageDims(project, orient) {
@@ -122,7 +131,9 @@
 
   // ---------- block renderers ----------
   // Each returns {el} or {items, make(subset, start, cont)} for splittable blocks
-  function cls(b, base) { return `blk ${base} ${b.width === 'half' ? 'half' : b.width === 'third' ? 'third' : ''}${b.textAlign ? ' ta-' + b.textAlign : ''}${b.textSize ? ' ts-' + b.textSize : ''}`; }
+  // solo valores conocidos: el documento puede venir de otra persona
+  const TEXT_ALIGN = ['left', 'center', 'right', 'justify'], TEXT_SIZE = ['sm', 'lg', 'xl'], IMG_SIZE = ['full', 'large', 'medium', 'small'];
+  function cls(b, base) { return `blk ${base} ${b.width === 'half' ? 'half' : b.width === 'third' ? 'third' : ''}${TEXT_ALIGN.includes(b.textAlign) ? ' ta-' + b.textAlign : ''}${TEXT_SIZE.includes(b.textSize) ? ' ts-' + b.textSize : ''}`; }
 
   const R = {
     heading(b) { return { el: el(`<div class="${cls(b, 'heading keep-next')} ${b.size === 'lg' ? 'lg' : ''}"><h3>${inl(b.text)}</h3></div>`) }; },
@@ -222,7 +233,7 @@
     image(b) {
       if (!b.src && OPTS.export) return { skip: true };
       const inner = b.src ? `<img src="${imgSrc(b.src)}">` : `<div class="ph">Sin imagen · no aparecerá en el PDF</div>`;
-      return { el: el(`<div class="${cls(b, 'image')}"><figure class="fig s-${b.size || 'full'} ${b.frame ? 'framed' : ''} ${b.align === 'left' ? 'left' : ''}">${inner}${b.caption ? `<figcaption>${md(b.caption)}</figcaption>` : ''}</figure></div>`), image: true, fill: !!b.fill };
+      return { el: el(`<div class="${cls(b, 'image')}"><figure class="fig s-${IMG_SIZE.includes(b.size) ? b.size : 'full'} ${b.frame ? 'framed' : ''} ${b.align === 'left' ? 'left' : ''}">${inner}${b.caption ? `<figcaption>${md(b.caption)}</figcaption>` : ''}</figure></div>`), image: true, fill: !!b.fill };
     },
     stages(b) {
       const cols = b.columns || [];
@@ -333,7 +344,7 @@
     function breakPage(sec, si) {
       if (++breaks > 600) throw new Error('Paginación detenida: un bloque no cabe en la página');
       const old = cur;
-      cur = contentPage(sec.orientation || 'portrait', si);
+      cur = contentPage(sec.orientation === 'landscape' ? 'landscape' : 'portrait', si);
       // keep headings with what follows (only if something else stays on the old page)
       if (old) {
         const kids = [...old.body.children];
@@ -512,7 +523,7 @@
       const sec = sections[si];
       if (sec.hidden) continue;
       if (opts.export && sectionIsEmpty(sec)) continue;
-      const orient = sec.orientation || 'portrait';
+      const orient = sec.orientation === 'landscape' ? 'landscape' : 'portrait';
       if (sec.kind === 'cover') {
         const p = newPage('cover', orient, si);
         const logos = (project.clientLogos || []).filter(Boolean).map(s => `<img src="${imgSrc(s)}">`).join('');
@@ -593,5 +604,5 @@
     return out;
   }
 
-  window.FFRender = { render, logoSVG, pageDims, sectionIsEmpty, columnsOf };
+  window.FFRender = { render, logoSVG, pageDims, sectionIsEmpty, columnsOf, _imgSrc: imgSrc, _cls: cls }; // _…: para tests
 })();
