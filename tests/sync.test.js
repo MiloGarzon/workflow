@@ -309,3 +309,78 @@ test('pending counts unsynced docs and tombstones', async () => {
   await t.sync.noteDeleted('a');
   assert.equal(await t.sync.pending(), 1);
 });
+
+test('download skipped when the doc was saved locally during the cycle', async () => {
+  const nat = fakeNative({ docs: [doc('a', 'A', '1')], kv: { 'sync.state': JSON.stringify({ a: { driveId: 'D1', syncedModified: '1', syncedDriveTime: 'T1' } }) } });
+  const drive = fakeDrive([{ driveId: 'D1', name: 'A.ffworkflow', ffId: 'a', ffModified: '2', driveTime: 'T2', json: JSON.stringify(doc('a', 'A', '2', { note: 'remote' })) }]);
+  const dl = drive.downloadDoc;
+  let once = true;
+  drive.downloadDoc = async (id) => {
+    // el usuario guarda (saveToLibrary) mientras se descarga
+    if (once) { once = false; await nat.native('libSave', { id: 'a', json: JSON.stringify(doc('a', 'A', '3', { note: 'mine' })), meta: JSON.stringify({ id: 'a', name: 'A', modified: '3' }) }); }
+    return dl(id);
+  };
+  const t = make(nat, drive);
+  await t.sync.runOnce();
+  assert.equal(JSON.parse(nat.lib.get('a').json).note, 'mine');
+  assert.equal(stateOf(nat).a.syncedDriveTime, 'T1');
+  assert.deepEqual(t.updates, []);
+  // siguiente ciclo: conflicto, se conservan ambos
+  await t.sync.runOnce();
+  const notes = [...nat.lib.values()].map((x) => JSON.parse(x.json).note).sort();
+  assert.deepEqual(notes, ['mine', 'remote']);
+});
+
+test('remote-winner conflict skipped when the doc was saved locally during the cycle', async () => {
+  const nat = fakeNative({ docs: [doc('a', 'A', '2')], kv: { 'sync.state': JSON.stringify({ a: { driveId: 'D1', syncedModified: '1', syncedDriveTime: 'T1' } }) } });
+  const drive = fakeDrive([{ driveId: 'D1', name: 'A.ffworkflow', ffId: 'a', ffModified: '5', driveTime: 'T2', json: JSON.stringify(doc('a', 'A', '5', { note: 'remote' })) }]);
+  const dl = drive.downloadDoc;
+  let once = true;
+  drive.downloadDoc = async (id) => {
+    if (once) { once = false; await nat.native('libSave', { id: 'a', json: JSON.stringify(doc('a', 'A', '3', { note: 'mine' })), meta: JSON.stringify({ id: 'a', name: 'A', modified: '3' }) }); }
+    return dl(id);
+  };
+  const t = make(nat, drive);
+  await t.sync.runOnce();
+  assert.equal(nat.lib.size, 1);
+  assert.equal(JSON.parse(nat.lib.get('a').json).note, 'mine');
+  assert.equal(stateOf(nat).a.syncedDriveTime, 'T1');
+});
+
+test('base download skipped when base was saved during the cycle', async () => {
+  const nat = fakeNative({ base: JSON.stringify(doc('b', 'Mine', 'x')), kv: {
+    'sync.baseModified': '2026-01-01T00:00:00.000Z',
+    'sync.state': JSON.stringify({ __base__: { driveId: 'DB', syncedModified: '2026-01-01T00:00:00.000Z', syncedDriveTime: 'T1' } }),
+  } });
+  const drive = fakeDrive([{ driveId: 'DB', name: 'plantilla-base.ffworkflow', ffId: '__base__', kind: 'base', ffModified: '2026-02-01T00:00:00.000Z', driveTime: 'T2', json: JSON.stringify(doc('b', 'Remote', 'y')) }]);
+  const dl = drive.downloadDoc;
+  let once = true;
+  const t = make(nat, drive);
+  drive.downloadDoc = async (id) => {
+    if (once) { once = false; await t.sync.baseSaved(); await nat.native('saveBaseTemplate', { json: JSON.stringify(doc('b', 'Newer', 'z')) }); }
+    return dl(id);
+  };
+  await t.sync.runOnce();
+  assert.equal(JSON.parse(nat.base()).name, 'Newer');
+  assert.equal(stateOf(nat).__base__.syncedDriveTime, 'T1');
+});
+
+test('cached folder that no longer exists (404) is resolved again in the same cycle', async () => {
+  const nat = fakeNative({ docs: [doc('a', 'A', '1')], kv: {
+    'sync.folderId': 'GONE',
+    'sync.state': JSON.stringify({ a: { driveId: 'OLD', syncedModified: '1', syncedDriveTime: 'T1' } }),
+  } });
+  const drive = fakeDrive();
+  const list = drive.listDocs;
+  const er = drive.ensureReader;
+  drive.ensureReader = async (f, e) => { if (f === 'GONE') throw new DriveError(404, 'notFound'); return er(f, e); };
+  drive.listDocs = async (f) => { if (f === 'GONE') throw new DriveError(404, 'notFound'); return list(f); };
+  const t = make(nat, drive);
+  await t.sync.runOnce();
+  assert.equal(t.last().state, 'ok');
+  assert.equal(nat.kv.get('sync.folderId'), 'FOLDER');
+  assert.equal(nat.lib.has('a'), true);
+  assert.equal(drive.calls.uploadDoc.length, 1);
+  assert.equal(drive.calls.uploadDoc[0].folderId, 'FOLDER');
+  assert.equal(stateOf(nat).a.driveId, 'D1');
+});

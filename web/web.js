@@ -90,6 +90,7 @@
       case 'libSave': await put('projects', data.id, data.json); await put('meta', data.id, JSON.parse(data.meta)); if (!data.keepLast) await put('kv', 'last', data.id); return true;
       case 'libLoad': return (await get('projects', data.id)) || null;
       case 'libDelete': await del('projects', data.id); await del('meta', data.id); return true;
+      case 'libSetLast': await put('kv', 'last', data.id); return true;
       case 'libLast': return (await get('kv', 'last')) || null;
       case 'loadBaseTemplate': return (await get('kv', 'base')) || null;
       case 'saveBaseTemplate': await put('kv', 'base', data.json); return true;

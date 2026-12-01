@@ -452,7 +452,7 @@
     ed.append(h('div', { class: 'panel' }, h('div', { class: 'panel-t' }, 'Plantilla base'),
       h('div', { class: 'hint', style: 'margin-bottom:10px' }, '“Nuevo proyecto” parte de la plantilla base. Guarda este proyecto como base para que tus próximos workflows empiecen con estas secciones, textos y estilo.'),
       h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
-        h('button', { class: 'icon-btn', onclick: async () => { await native('saveBaseTemplate', { json: JSON.stringify(P()) }); if (sync) sync.baseSaved(); toast('Plantilla base actualizada'); } }, 'Guardar como plantilla base'),
+        h('button', { class: 'icon-btn', onclick: async () => { if (sync) await sync.baseSaved(); await native('saveBaseTemplate', { json: JSON.stringify(P()) }); toast('Plantilla base actualizada'); } }, 'Guardar como plantilla base'),
         h('button', { class: 'icon-btn', onclick: async () => { if (confirm('¿Restaurar la plantilla base original de FilmFlow?')) { await native('resetBaseTemplate'); if (sync) sync.baseReset(); toast('Plantilla original restaurada'); } } }, 'Restaurar original'))
     ));
   }
@@ -882,7 +882,8 @@
     const json = await native('libLoad', { id });
     if (!json) { toast('No se encontró el proyecto'); return false; }
     loadProject(JSON.parse(json));
-    native('libSave', { id: P().id, json, meta: projectMeta(P()) }); // marks as last opened
+    // marks as last opened; the web only touches the pointer so it never rewrites content a sync just replaced
+    if (isWeb) native('libSetLast', { id: P().id }); else native('libSave', { id: P().id, json, meta: projectMeta(P()) });
     return true;
   }
   async function newFromBase() {

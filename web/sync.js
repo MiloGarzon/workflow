@@ -109,6 +109,17 @@
       await native('libSave', { id: c.id, json: JSON.stringify(c), meta: metaOf(c), keepLast: true });
     }
 
+    // `modified` local actual (null si no existe). Se compara con el del plan
+    // justo antes de escribir: si cambió, el usuario guardó durante el ciclo.
+    async function currentModified(id) {
+      if (id === BASE_ID) {
+        if (!(await native('loadBaseTemplate'))) return null;
+        return (await native('kvGet', { key: K_BASE })) || null;
+      }
+      const m = ((await native('libList')) || []).find((x) => x.id === id);
+      return m ? m.modified : null;
+    }
+
     const busyLocally = (id) => { const e = editing() || {}; return id !== BASE_ID && e.id === id && e.dirty; };
     const isOpen = (id) => { const e = editing() || {}; return id !== BASE_ID && e.id === id; };
 
@@ -138,13 +149,19 @@
       try {
         let state, remote, folderId;
         for (let attempt = 0; ; attempt++) {
-          folderId = await native('kvGet', { key: K_FOLDER });
+          folderId = attempt === 0 ? await native('kvGet', { key: K_FOLDER }) : null;
           if (!folderId) folderId = await drive.findOrCreateFolder(folderName);
-          if (identity !== adminEmail && adminEmail) {
-            try { await drive.ensureReader(folderId, opts.adminEmail); }
-            catch (e) { if (e instanceof AuthError || isOffline(e)) throw e; firstError = firstError || 'No se pudo compartir la carpeta con la administración'; }
+          try {
+            if (identity !== adminEmail && adminEmail) {
+              try { await drive.ensureReader(folderId, opts.adminEmail); }
+              catch (e) { if (e instanceof AuthError || isOffline(e) || (e && e.status === 404)) throw e; firstError = firstError || 'No se pudo compartir la carpeta con la administración'; }
+            }
+            remote = await drive.listDocs(folderId);
+          } catch (e) {
+            // la carpeta guardada ya no existe: se busca o se crea otra vez
+            if (attempt === 0 && !(e instanceof AuthError) && e && e.status === 404) { await kvPut(K_FOLDER, null); continue; }
+            throw e;
           }
-          remote = await drive.listDocs(folderId);
           state = await kvJson(K_STATE, {});
           // carpeta vacía con documentos ya sincronizados: la carpeta se borró o
           // se cambió. Nunca se borra nada en local por eso: se vuelve a subir todo.
@@ -174,6 +191,8 @@
           if (!cur || r.driveTime > cur.driveTime) remoteById.set(id, r);
         }
         const localById = new Map(local.map((l) => [l.id, l]));
+        const plannedMod = (id) => (localById.get(id) || {}).modified || null;
+        const unchanged = async (id) => (await currentModified(id)) === plannedMod(id);
         const commit = async (id, entry) => {
           if (entry) state[id] = entry; else delete state[id];
           await kvPut(K_STATE, state);
@@ -193,7 +212,7 @@
               case 'download': {
                 if (busyLocally(id)) break;
                 const rem = await fetchRemote(R);
-                if (busyLocally(id) || await isDead(id)) break;
+                if (busyLocally(id) || await isDead(id) || !(await unchanged(id))) break;
                 await writeLocal(id, rem.p, rem.mod);
                 await commit(id, { driveId: R.driveId, syncedModified: rem.mod, syncedDriveTime: R.driveTime });
                 onRemoteUpdate(id);
@@ -212,7 +231,9 @@
                   await saveLoserCopy(rem.p);
                   await commit(id, await upload(id, R.driveId, folderId, loc));
                 } else {
+                  if (!(await unchanged(id))) break;
                   await saveLoserCopy(loc.p);
+                  if (!(await unchanged(id))) break;
                   await writeLocal(id, rem.p, rem.mod);
                   await commit(id, { driveId: R.driveId, syncedModified: rem.mod, syncedDriveTime: R.driveTime });
                   onRemoteUpdate(id);
