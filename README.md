@@ -32,6 +32,18 @@ Si macOS avisa que no puede verificar al desarrollador: clic derecho sobre la ap
 ## Instalar en otros Mac
 `./make-dmg.sh` genera `build/FilmFlow Workflow <versión>.dmg`. La primera vez en otro Mac: clic derecho › Abrir.
 
+### Firma y notarización (opcional)
+Sin configurar nada, la app y el DMG se firman ad-hoc (en otro Mac: clic derecho › Abrir la primera vez). Para distribuir sin ese paso hace falta una cuenta Apple Developer; ambas variables son opcionales:
+- `DEVELOPER_ID`: certificado "Developer ID Application" instalado en el Llavero, p. ej. `export DEVELOPER_ID="Developer ID Application: Nombre (TEAMID)"`. `build.sh` firma la app con hardened runtime (y `make-dmg.sh` firma el DMG).
+- `NOTARY_PROFILE`: perfil de credenciales guardado una vez con `xcrun notarytool store-credentials <perfil>` (pide Apple ID, Team ID y una contraseña específica de app); luego `export NOTARY_PROFILE=<perfil>`. Requiere también `DEVELOPER_ID`.
+
+```
+export DEVELOPER_ID="Developer ID Application: …"
+export NOTARY_PROFILE=<perfil>
+./build.sh && ./make-dmg.sh
+```
+Con ambas, `make-dmg.sh` envía el DMG a Apple (`notarytool submit --wait`) y le grapa el ticket (`stapler staple`); si la notarización falla, el script se detiene con error. Comprobar: `spctl -a -vvv -t install "build/FilmFlow Workflow <versión>.dmg"`.
+
 ## Versión web (iPhone / iPad)
 Se publica sola en https://milogarzon.github.io/workflow/ cada vez que se sube a GitHub un cambio en `web/` (GitHub Actions, `.github/workflows/pages.yml`).
 - Inicia sesión con tu correo `@filmflowtv.com`: tus proyectos son los mismos que en el Mac (se sincronizan por Google Drive).

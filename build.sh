@@ -5,9 +5,13 @@ cd "$(dirname "$0")"
 APP="build/FilmFlow Workflow.app"
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" build/tmp
 swiftc -O -swift-version 5 -target arm64-apple-macos12 Sources/*.swift -o build/tmp/ff-arm64
-swiftc -O -swift-version 5 -target x86_64-apple-macos12 Sources/*.swift -o build/tmp/ff-x86 2>/dev/null && \
-  lipo -create build/tmp/ff-arm64 build/tmp/ff-x86 -output "$APP/Contents/MacOS/FilmFlowWorkflow" || \
+if swiftc -O -swift-version 5 -target x86_64-apple-macos12 Sources/*.swift -o build/tmp/ff-x86 2>build/tmp/x86-errors.txt; then
+  lipo -create build/tmp/ff-arm64 build/tmp/ff-x86 -output "$APP/Contents/MacOS/FilmFlowWorkflow"
+else
+  cat build/tmp/x86-errors.txt >&2
+  echo "Aviso: no se pudo compilar para Intel (x86_64); la app será solo Apple Silicon." >&2
   cp build/tmp/ff-arm64 "$APP/Contents/MacOS/FilmFlowWorkflow"
+fi
 cp -R web "$APP/Contents/Resources/web"
 # icon: full logo for large sizes, the mark alone for 16/32 px
 if [ ! -f build/tmp/AppIcon.icns ] || [ tools/icon.swift -nt build/tmp/AppIcon.icns ] || [ assets/logo-full.png -nt build/tmp/AppIcon.icns ]; then
@@ -56,5 +60,12 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 xattr -cr "$APP"  # iCloud Drive adds Finder metadata that breaks signing
-codesign --force --deep -s - "$APP"
+if [ -n "${DEVELOPER_ID:-}" ]; then
+  # Developer ID + hardened runtime (required for notarization); no entitlements needed
+  codesign --force --deep --options runtime --timestamp -s "$DEVELOPER_ID" "$APP"
+  codesign --verify --deep --strict "$APP"
+  echo "Firmado con Developer ID: $DEVELOPER_ID"
+else
+  codesign --force --deep -s - "$APP"
+fi
 echo "Built: $APP"
