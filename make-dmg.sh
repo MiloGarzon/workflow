@@ -6,6 +6,9 @@ VER=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "build/FilmF
 STAGE=build/dmg; rm -rf $STAGE; mkdir -p $STAGE
 cp -R "build/FilmFlow Workflow.app" $STAGE/
 ln -s /Applications $STAGE/Aplicaciones
+ARCHS=$(lipo -archs "build/FilmFlow Workflow.app/Contents/MacOS/FilmFlowWorkflow")
+if [[ " $ARCHS " == *" x86_64 "* ]]; then MACS='Funciona en Mac con Apple Silicon e Intel.'
+else MACS='Funciona solo en Mac con Apple Silicon.'; fi
 NOTARIZE=0
 if [ -n "${DEVELOPER_ID:-}" ] && [ -n "${NOTARY_PROFILE:-}" ]; then NOTARIZE=1; fi
 if [ $NOTARIZE = 1 ]; then
@@ -25,7 +28,7 @@ $STEP2
    Si tenías una copia en iCloud Drive, la app te ofrecerá traerla la primera vez.
    También puedes usar "Importar archivo…" con un .ffworkflow.
 
-Requiere macOS 12 o superior. Funciona en Mac con Apple Silicon e Intel.
+Requiere macOS 12 o superior. $MACS
 TXT
 OUT="build/FilmFlow Workflow $VER.dmg"
 rm -f "$OUT"

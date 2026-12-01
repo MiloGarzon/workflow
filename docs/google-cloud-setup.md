@@ -45,3 +45,5 @@ MAC_CLIENT_ID: '<ID del cliente iOS>.apps.googleusercontent.com',
 ```
 
 Mientras valgan `PENDIENTE`, la pantalla de acceso mostrará "Falta configurar Google". Tras cambiarlos, sube los cambios y recarga la web (puede tardar unos minutos en propagarse en GitHub Pages).
+
+Después de pegar los IDs, sube la versión de los archivos para que ningún dispositivo se quede con el `config.js` viejo en caché: cambia **todos** los `?v=N` de `web/index.html` por `?v=N+1` y, a la vez, `CACHE = 'ff-vN'` de `web/sw.js` por `'ff-vN+1'` (también los `?v=` de la lista `SHELL` en `web/sw.js`). Luego vuelve a compilar el Mac (`./build.sh`).

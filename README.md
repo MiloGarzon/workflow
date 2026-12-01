@@ -44,9 +44,19 @@ export NOTARY_PROFILE=<perfil>
 ```
 Con ambas, `make-dmg.sh` envía el DMG a Apple (`notarytool submit --wait`) y le grapa el ticket (`stapler staple`); si la notarización falla, el script se detiene con error. Comprobar: `spctl -a -vvv -t install "build/FilmFlow Workflow <versión>.dmg"`.
 
+## Configurar Google (antes de publicar)
+El inicio de sesión y Drive necesitan un proyecto de Google Cloud: sigue `docs/google-cloud-setup.md`. Antes de publicar la web o repartir la app hay que poner los IDs de cliente reales en `web/config.js` (`WEB_CLIENT_ID`, `MAC_CLIENT_ID`); mientras digan `PENDIENTE` la pantalla de acceso muestra "Falta configurar Google".
+
+## Pruebas
+`npm test` (o `node --test tests/`) ejecuta las pruebas de sincronización, Drive, login y renderizado; no necesitan red ni dependencias.
+
+## Publicar una versión
+Regla: en cada cambio de `web/` que se publique, sube **juntos** todos los `?v=N` de `web/index.html` y `CACHE = 'ff-vN'` de `web/sw.js` (incluidos los `?v=` de su lista `SHELL`) al mismo número nuevo. Si no, los dispositivos pueden quedarse con archivos viejos en caché.
+
 ## Versión web (iPhone / iPad)
 Se publica sola en https://milogarzon.github.io/workflow/ cada vez que se sube a GitHub un cambio en `web/` (GitHub Actions, `.github/workflows/pages.yml`).
 - Inicia sesión con tu correo `@filmflowtv.com`: tus proyectos son los mismos que en el Mac (se sincronizan por Google Drive).
 - En iPhone/iPad: Safari › Compartir › “Agregar a inicio” para usarla como app. Funciona sin conexión: los cambios se guardan en el dispositivo y se sincronizan al reconectar.
 - Cerrar sesión borra la biblioteca local del dispositivo (lo guardado en Drive no se toca).
+- **Equipo** (solo la cuenta de administración, `ADMIN_EMAIL` en `web/config.js`): en Mis proyectos, el botón **Equipo** muestra los documentos que cada persona compartió en modo lectura; se abren sin poder editarlos y se pueden duplicar en tus proyectos.
 - PDF en iOS: botón PDF › Compartir › Guardar en Archivos.
